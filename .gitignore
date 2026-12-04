@@ -1,6 +1,9 @@
 # 個人・マシン固有の Claude 設定（共有 settings.json を汚さない．GUIDE_03）
 .claude/settings.local.json
 
+# 別の作業と並行するときに作るワークツリー（.claude/rules/git-conventions.md「ワークツリー」）
+.claude/worktrees/
+
 # /implement が /commit に渡すコンテキストファイル
 .claude/commit-context.md
 

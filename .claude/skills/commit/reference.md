@@ -99,6 +99,33 @@ git pull origin main
 git branch -d feature/new-function   # gh が削除済みなら不要（残っていた場合のみ）
 ```
 
+### ワークツリーで作業した場合
+
+作業ディレクトリがワークツリー（`.claude/worktrees/` 配下．`git rev-parse --git-dir` と `git rev-parse --git-common-dir` の結果が異なる）の場合，元の作業ディレクトリは別の作業が使っている．「マージの実行」「ローカル環境のクリーンアップ」は以下に置き換える．コミット・プッシュ・PR 作成は通常どおりワークツリー内で行う（プッシュは `git push origin [ブランチ名]` とブランチを明示する）．
+
+- 司令塔から作業ディレクトリが渡され，現在のディレクトリと異なる場合は，git は `git -C [渡されたパス]` で実行し，gh は `--head [ブランチ名]` 等でブランチを明示する
+- `git checkout main` はしない（ワークツリーのブランチも，元の作業ディレクトリのブランチも切り替えない）
+- `--delete-branch` は付けない（ワークツリーで使用中のブランチはローカルで削除できない）．リモートのブランチは別に削除する
+
+```bash
+gh pr merge feature/new-function --merge
+git push origin --delete feature/new-function   # 「remote ref does not exist」は削除済みなので無視してよい
+```
+
+- ops-runner はここまでで終了し，ワークツリーのパスとブランチ名を「片付け待ち」として報告する．ワークツリーとローカルのブランチの削除は，司令塔がワークツリーから出た後に行う（中にいるセッションの作業ディレクトリが消えるため）
+- 元の作業ディレクトリの `main` の最新化（`git pull`）はしない（別の作業が使っているため．その作業の側で次に pull する）
+
+司令塔が行う片付け（元の作業ディレクトリで実行する）:
+
+```bash
+git worktree remove .claude/worktrees/new-function
+git fetch origin
+git merge-base --is-ancestor feature/new-function origin/main && git branch -D feature/new-function
+```
+
+- `git worktree remove` が未コミットの変更を理由に拒否した場合は，`--force` を付けずに停止して報告する
+- ローカルのブランチは，`origin/main` に取り込まれていることを `git merge-base --is-ancestor` で確かめられた場合に限り `-D` で削除する（元の作業ディレクトリが `main` 以外にいると，`git branch -d` はマージ済みでも拒否するため）．確かめられない場合は削除せず報告する
+
 ## トラブルシューティング (Troubleshooting)
 
 ### コンフリクトが発生した場合

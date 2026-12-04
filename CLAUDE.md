@@ -20,6 +20,7 @@
     - `/auto-refactor`（リファクタ／ドキュメント整理ループ）→ `refactor/` 専用ブランチ
     - `/auto-audit`（バグ／脆弱性の巡回監査ループ）→ `fix/` 専用ブランチ
   - **例外（`main` へのマージ）**: `/deps-update` は，Dependabot が作成した依存更新 PR に限り，ゲート（メジャー更新でない・競合なし・CI 緑またはローカル検証緑）を満たすものを `gh pr merge` で `main` に取り込む（ユーザーが明示的に起動した時のみ．メジャー更新・CI 赤・PR が付かない alert は報告して人間が判断する）
+- **別の作業が進行中の作業ディレクトリでは，ブランチの切り替えもファイルの変更もせず，ワークツリー（`git worktree`）を作ってそこで作業する**（Claude Code を別ターミナルで複数立ち上げたときに，互いの変更が混ざるのを防ぐ）．変更を始める前に `git status` と現在のブランチを確認し，このセッションのものではない未コミットの変更がある，または今回のタスクと無関係な作業ブランチにいる場合が該当する．条件・作り方・片付けは `.claude/rules/git-conventions.md` の「ワークツリー」に従う
 - **ops-runner によるマージは承認済みの定常操作**: `/commit merge` および `/deps-update` では，ユーザーが明示的に起動したことを受けて，ops-runner サブエージェント（軽量モデル）が手順書に従い `git push` → `gh pr create` → `gh pr merge --merge --delete-branch` で自リポジトリの PR を `main` にマージする．force push・`--admin`・`main` への直接 push は行わない（権限設定は `docs/01_GUIDE/GUIDE_01` の「Claude Code の権限設定」）
 
 ### テンプレート同期
