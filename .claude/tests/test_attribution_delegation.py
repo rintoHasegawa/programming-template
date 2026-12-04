@@ -33,9 +33,16 @@ COMMIT_SKILL = os.path.join(REPO_ROOT, ".claude", "skills", "commit", "SKILL.md"
 COMMIT_REFERENCE = os.path.join(REPO_ROOT, ".claude", "skills", "commit", "reference.md")
 AUTO_REFACTOR = os.path.join(REPO_ROOT, ".claude", "skills", "auto-refactor", "SKILL.md")
 AUTO_AUDIT = os.path.join(REPO_ROOT, ".claude", "skills", "auto-audit", "SKILL.md")
+# 項目オーケストレータの憲章は SKILL.md から分離してある（メインは読まず，パスだけ渡す）
+AUTO_REFACTOR_ITEM = os.path.join(REPO_ROOT, ".claude", "skills", "auto-refactor", "item.md")
+AUTO_AUDIT_ITEM = os.path.join(REPO_ROOT, ".claude", "skills", "auto-audit", "item.md")
+AUTO_REFACTOR_RULES = os.path.join(REPO_ROOT, ".claude", "skills", "auto-refactor", "rules.md")
+AUTO_AUDIT_RULES = os.path.join(REPO_ROOT, ".claude", "skills", "auto-audit", "rules.md")
 
-ALL_FILES = (OPS_RUNNER, COMMIT_SKILL, COMMIT_REFERENCE, AUTO_REFACTOR, AUTO_AUDIT)
 AUTO_LOOPS = (AUTO_REFACTOR, AUTO_AUDIT)
+AUTO_ITEMS = (AUTO_REFACTOR_ITEM, AUTO_AUDIT_ITEM)
+AUTO_RULES = (AUTO_REFACTOR_RULES, AUTO_AUDIT_RULES)
+ALL_FILES = (OPS_RUNNER, COMMIT_SKILL, COMMIT_REFERENCE) + AUTO_LOOPS + AUTO_ITEMS + AUTO_RULES
 
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.*\S)\s*$")
 FRONTMATTER_RE = re.compile(r"\A---\n.*?\n---\n", re.DOTALL)
@@ -157,7 +164,7 @@ class TestAutoLoopsPassAttribution(unittest.TestCase):
                 self.assertIn(VERBATIM, items[0])
 
     def test_charter_has_precedence_rule(self):
-        for path in AUTO_LOOPS:
+        for path in AUTO_ITEMS:
             with self.subTest(file=os.path.relpath(path, REPO_ROOT)):
                 charter = section(read(path), "項目オーケストレータの憲章")
                 rule = section(charter, "コミットの帰属行")
@@ -169,8 +176,27 @@ class TestAutoLoopsPassAttribution(unittest.TestCase):
     def test_charter_rule_is_identical_in_both_loops(self):
         # 2 つのループで同じルールが食い違っていないこと
         rules = [section(section(read(p), "項目オーケストレータの憲章"), "コミットの帰属行").strip()
-                 for p in AUTO_LOOPS]
+                 for p in AUTO_ITEMS]
         self.assertEqual(rules[0], rules[1])
+
+    def test_m3_hands_over_paths_not_contents(self):
+        """M3 は憲章と共通ルールをパスで渡す（メインが内容を書き写さない）."""
+        for skill, item, rules in zip(AUTO_LOOPS, AUTO_ITEMS, AUTO_RULES):
+            with self.subTest(file=os.path.relpath(skill, REPO_ROOT)):
+                self.assertTrue(os.path.isfile(item))
+                self.assertTrue(os.path.isfile(rules))
+                m3 = section(read(skill), "ステップ M3")
+                for path in (item, rules):
+                    self.assertIn(os.path.relpath(path, REPO_ROOT).replace(os.sep, "/"), m3)
+                self.assertIn("書き写さない", m3)
+
+    def test_main_skill_does_not_embed_charter_or_rules(self):
+        """憲章・不変条件・除外リストは SKILL.md に戻さない（メインのコンテキストを薄く保つ）."""
+        for skill in AUTO_LOOPS:
+            with self.subTest(file=os.path.relpath(skill, REPO_ROOT)):
+                titles = [m.group(2) for m in map(HEADING_RE.match, read(skill).splitlines()) if m]
+                for moved in ("項目オーケストレータの憲章", "不変条件 (Invariants)", "対象外の領域", "コミットの帰属行"):
+                    self.assertFalse([t for t in titles if moved in t], f"{moved} が SKILL.md に残っている")
 
 
 class TestNoHardcodedModelNames(unittest.TestCase):
