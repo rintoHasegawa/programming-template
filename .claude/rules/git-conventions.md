@@ -1,7 +1,7 @@
 # Git 運用ルール (Git Conventions)
 
 Git 操作（ブランチ作成・コミット・PR）を行うときは常に本ルールに従うこと．
-push・PR 作成・マージ・クリーンアップの具体的な手順とトラブルシューティング（コンフリクト解消・誤コミット復旧）は `.claude/skills/commit/reference.md` を参照する．
+push・PR 作成・マージ・クリーンアップの具体的な手順とトラブルシューティング（コンフリクト解消・誤コミット復旧）は `.claude/skills/commit/push-merge.md` を参照する．
 
 ## 基本方針 (Basic Policy)
 
@@ -104,5 +104,5 @@ git worktree add --no-track .claude/worktrees/player-jump -b feature/player-jump
 
 ### 片付け (Cleanup)
 
-- マージが済んだら，ワークツリーとブランチを削除する（手順は `.claude/skills/commit/reference.md` の「ワークツリーで作業した場合」）
+- マージが済んだら，ワークツリーとブランチを削除する（手順は `.claude/skills/commit/push-merge.md` の「ワークツリーで作業した場合」）
 - マージ前のワークツリーは削除しない（未コミット・未マージの作業が失われる）
