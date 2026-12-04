@@ -31,6 +31,8 @@ REPO_ROOT = os.path.dirname(os.path.dirname(TESTS_DIR))
 OPS_RUNNER = os.path.join(REPO_ROOT, ".claude", "agents", "ops-runner.md")
 COMMIT_SKILL = os.path.join(REPO_ROOT, ".claude", "skills", "commit", "SKILL.md")
 COMMIT_REFERENCE = os.path.join(REPO_ROOT, ".claude", "skills", "commit", "reference.md")
+# push・PR・マージの手順は reference.md から分離してある（コミットのみのときは ops-runner に読ませない）
+COMMIT_PUSH_MERGE = os.path.join(REPO_ROOT, ".claude", "skills", "commit", "push-merge.md")
 AUTO_REFACTOR = os.path.join(REPO_ROOT, ".claude", "skills", "auto-refactor", "SKILL.md")
 AUTO_AUDIT = os.path.join(REPO_ROOT, ".claude", "skills", "auto-audit", "SKILL.md")
 # 項目オーケストレータの憲章は SKILL.md から分離してある（メインは読まず，パスだけ渡す）
@@ -42,7 +44,7 @@ AUTO_AUDIT_RULES = os.path.join(REPO_ROOT, ".claude", "skills", "auto-audit", "r
 AUTO_LOOPS = (AUTO_REFACTOR, AUTO_AUDIT)
 AUTO_ITEMS = (AUTO_REFACTOR_ITEM, AUTO_AUDIT_ITEM)
 AUTO_RULES = (AUTO_REFACTOR_RULES, AUTO_AUDIT_RULES)
-ALL_FILES = (OPS_RUNNER, COMMIT_SKILL, COMMIT_REFERENCE) + AUTO_LOOPS + AUTO_ITEMS + AUTO_RULES
+ALL_FILES = (OPS_RUNNER, COMMIT_SKILL, COMMIT_REFERENCE, COMMIT_PUSH_MERGE) + AUTO_LOOPS + AUTO_ITEMS + AUTO_RULES
 
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.*\S)\s*$")
 FRONTMATTER_RE = re.compile(r"\A---\n.*?\n---\n", re.DOTALL)
@@ -144,7 +146,7 @@ class TestCommitReferenceHandlesAttribution(unittest.TestCase):
         self.assertRegex(body, r"渡されなかった.*自身の帰属指定に従う")
 
     def test_pr_creation_uses_passed_line(self):
-        body = section(self.text, "プルリクエスト (PR) の作成")
+        body = section(read(COMMIT_PUSH_MERGE), "プルリクエスト (PR) の作成")
         self.assertIn("PR 帰属行", body)
         self.assertRegex(body, PRECEDENCE_RE)
         self.assertIn(VERBATIM, body)

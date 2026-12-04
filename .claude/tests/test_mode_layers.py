@@ -183,6 +183,13 @@ class TestLayerPremises(unittest.TestCase):
         self.assertIn(".github/workflows/hooks-ci.yml", re.findall(r'"([^"]+)"', skip_files.group(1)))
         self.assertRegex(read(SYNC_SKILL), r"\|\s*`\.github/workflows/hooks-ci\.yml`\s*\|")
 
+    def test_template_tests_ci_is_not_synced(self):
+        """メタテストの CI（template-tests.yml）もテンプレート専用で，同期対象外として仕様の 2 箇所に載っている."""
+        skip_files = re.search(r"SKIP_FILES=\((.*?)\)", read(SYNC_REFERENCE), flags=re.DOTALL)
+        self.assertIsNotNone(skip_files, "reference.md に SKIP_FILES の定義が見つからない")
+        self.assertIn(".github/workflows/template-tests.yml", re.findall(r'"([^"]+)"', skip_files.group(1)))
+        self.assertRegex(read(SYNC_SKILL), r"\|\s*`\.github/workflows/template-tests\.yml`\s*\|")
+
 
 # ---------------------------------------------------------------------------
 # 本体: solo（team 層無し）では skip，team（有り）では実行される

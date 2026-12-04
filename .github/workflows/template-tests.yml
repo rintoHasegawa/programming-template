@@ -1,0 +1,48 @@
+# .claude/tests/（テンプレート自身のメタテスト）を実行する．
+# skill・エージェント定義・ルール・ガイドは文章だが，手順の要点（条件・見出し・参照先）をテストで固定してある．
+# これらを変更した PR で，要点が欠けていないことを確かめる（フックのテストは hooks-ci.yml が担当する）．
+name: template-tests
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".claude/**"
+      - "docs/**"
+      - "CLAUDE.md"
+      - "README.md"
+      - ".gitignore"
+      - ".github/workflows/**"
+  pull_request:
+    paths:
+      - ".claude/**"
+      - "docs/**"
+      - "CLAUDE.md"
+      - "README.md"
+      - ".gitignore"
+      - ".github/workflows/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  template-tests:
+    name: template-tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Run template tests
+        run: python -B -m unittest discover -s .claude/tests -v
