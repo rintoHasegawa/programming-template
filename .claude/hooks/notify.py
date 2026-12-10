@@ -1,8 +1,9 @@
 """Stop / Notification / PreToolUse(AskUserQuestion) hook: 作業完了・許可待ち・質問を ntfy でスマホに通知する.
 
 送信先トピックは環境変数 NTFY_TOPIC で指定する（未設定なら何もしない）．トピック名は
-知っていれば誰でも購読・送信できるパスワード相当の値のため，リポジトリには書かず
-.claude/settings.local.json（gitignore 済み）の env 等で各自設定する．
+知っていれば誰でも購読・送信できるパスワード相当の値のため，リポジトリには書かず各自設定する
+（dev container を使わない場合はユーザー設定 ~/.claude/settings.json，使う場合はプロジェクトの
+.claude/settings.local.json（gitignore 済み）の env に書く．GUIDE_01「環境構築」）．
 自前サーバー等へ送る場合は NTFY_SERVER で送信先を変えられる（既定: https://ntfy.sh）．
 
 Stop はターンが終わるたびに呼ばれるため，サブエージェントに作業を依頼して待っているだけの

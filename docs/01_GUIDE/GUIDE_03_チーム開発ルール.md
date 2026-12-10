@@ -151,7 +151,7 @@ CI が未構築の間は「CI 緑」を以下で代替する．CI 構築後は�
 以下は外部サービス操作を含み，原則として AI には実施できない（`gh` で操作できる設定のみ例外として注記する）．ルール確定後に管理者（人間）が一度だけ行う．
 
 - GitHub リポジトリの作成，メンバー招待．
-  - リポジトリ作成後，**GitHub リポジトリのセキュリティ設定**（Dependabot alerts / security updates の有効化）は AI が `gh api` で行う（`/setup` の Phase 3・7 で実行．コマンド・検証・トラブル対応は `.claude/skills/setup/reference.md`「GitHub リポジトリのセキュリティ設定」，背景は GUIDE_01「環境構築」）．`/setup` 完了後にリポジトリを作成した場合は，同 `reference.md` または `ENV_03_管理者用環境構築手順.md` に転記したコマンドを実行する（管理者が直接実行してもよい）．
+  - リポジトリ作成後，**GitHub リポジトリのセキュリティ設定**（Dependabot alerts / security updates の有効化）は AI が `gh api` で行う（`/setup` のフェーズ 3・7 で実行．コマンド・検証・トラブル対応は `.claude/skills/setup/reference.md`「GitHub リポジトリのセキュリティ設定」，背景は GUIDE_01「環境構築」）．`/setup` 完了後にリポジトリを作成した場合は，同 `reference.md` または `ENV_03_管理者用環境構築手順.md` に転記したコマンドを実行する（管理者が直接実行してもよい）．
 - （任意．既定では使わない）Project ボードを使い始める場合は以下を行う．
   1. GitHub Project を作成し，列（`Todo` / `In Progress` / `In Review` / `Done`）を定義する．マージ連動の自動化（PR マージ時にカードを `Done` へ移動）も設定する．
   2. `.claude/project-board` を作成し，`owner=<リポジトリ所有者>` と `number=<Project 番号>` を書く（番号は `gh project list --owner <owner>` で確認できる．書式は「Project ボード」参照）．共有設定の変更として専用 PR で取り込む（「共有設定の扱い」）．

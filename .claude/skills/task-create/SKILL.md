@@ -1,7 +1,7 @@
 ---
 name: task-create
 model: inherit
-description: "Issue を作成しボードに追加する（着手はしない）．タスクの事前計画用．solo / team 両モードで使用できる．"
+description: "Issue を作成し，ボードに追加する（`.claude/project-board` がある場合．着手はしない）．タスクの事前計画用．solo / team 両モードで使用できる．"
 argument-hint: "<タスクの説明>"
 ---
 

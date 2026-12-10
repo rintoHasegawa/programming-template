@@ -1,7 +1,7 @@
 ---
 name: task-start
 model: inherit
-description: "既存 Issue を拾って作業を開始する（アサイン・ボード In Progress・作業ブランチ作成）．Issue の内容から人間の判断が要るかを見極め，不要（または数問の質問で解消できる）ならそのまま /implement に進む．solo / team 両モードで使用できる．"
+description: "既存 Issue を拾って作業を開始する（アサイン・ボード In Progress（`.claude/project-board` がある場合）・作業ブランチ作成）．Issue の内容から人間の判断が要るかを見極め，不要（または数問の質問で解消できる）ならそのまま /implement に進む．solo / team 両モードで使用できる．"
 argument-hint: "<Issue 番号> [--prep-only]"
 ---
 

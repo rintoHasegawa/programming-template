@@ -8,7 +8,7 @@
 
 1. **触るのは Dependabot が作った PR だけ**: author が `app/dependabot` の open PR のみを対象にする．人間や他のボットの PR には一切操作しない
 2. **`main` への取り込みは `gh pr merge --merge` のみ**: ローカルで `main` に直接コミット・push しない．依存ファイル（マニフェスト・ロックファイル）を自分で書き換えて別 PR を作ることもしない（競合やビルド失敗の解消は `@dependabot rebase` / `@dependabot recreate` コメントで Dependabot にやり直させる）
-3. **ゲートを満たした PR だけをマージする**（SKILL.md「判定表」）．**メジャー更新は自動マージしない**．検証（CI 緑またはローカル検証）無しにマージしない
+3. **ゲートを満たした PR だけをマージする**（SKILL.md「フェーズ 2: 振り分け」の判定表）．**メジャー更新は自動マージしない**．検証（CI 緑またはローカル検証）無しにマージしない
 4. **Dependabot PR を close しない**: 不要な PR の整理（supersede・`@dependabot ignore`）は Dependabot と人間に任せる．`@dependabot ignore ...` のコメントも自分では投稿しない（無視は人間の決定）
 5. **作業ツリーを汚さない**: 開始時に作業ツリーがクリーンであることを確認し，ローカル検証で作ったブランチ・マージ状態は必ず破棄し，終了時に開始時のブランチへ戻す
 6. **二重処理しない**: 台帳を読み，既に報告済み・スキップ指定の項目は再報告しない．PR コメントも同じ PR に同じ趣旨で 2 度投稿しない
@@ -63,7 +63,7 @@ gh pr list --author app/dependabot --state open --limit 100 \
 
 ## alert の収集 (Collect Alerts)
 
-GraphQL で「紐づく PR」と「PR を作れなかった理由」まで一度に取る（REST の `/deps-update/alerts` には PR との紐づけが無い）．
+GraphQL で「紐づく PR」と「PR を作れなかった理由」まで一度に取る（REST の `/dependabot/alerts` には PR との紐づけが無い）．
 
 ```bash
 OWNER=$(gh repo view --json owner -q .owner.login)
