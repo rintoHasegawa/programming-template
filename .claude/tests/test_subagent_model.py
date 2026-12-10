@@ -160,10 +160,13 @@ class TestThreeLayerWording(unittest.TestCase):
                 self.assertIn("三層構造", rows[0])
                 self.assertNotIn("二層", rows[0])
 
-    def test_rules_invariant_two_layer_separation_kept(self):
+    def test_rules_invariant_names_control_and_item_separation(self):
+        """#76: 不変条件 1 は層の数ではなく，何と何を分けるかで書く."""
         for path in AUTO_RULES:
             with self.subTest(file=rel(path)):
-                self.assertIn("二層の分離", read(path))
+                text = read(path)
+                self.assertIn("**メインは手を動かさない（制御層と項目オーケストレータの分離）**", text)
+                self.assertNotIn("二層", text)
 
 
 class TestGuide02ModelResolutionNote(unittest.TestCase):
