@@ -1,7 +1,7 @@
 ---
 name: set-mode
 model: inherit
-description: "開発モード（solo / team）を切り替える．チーム層ファイル・settings.json・CLAUDE.md・.claude/project-mode を一括で整合させる．"
+description: "開発モード（solo / team）を切り替える．team 層ファイル・settings.json・CLAUDE.md・.claude/project-mode を一括で整合させる．"
 argument-hint: "<solo | team>"
 ---
 
@@ -14,9 +14,9 @@ argument-hint: "<solo | team>"
 
 テンプレート URL: `https://github.com/rintoHasegawa/programming-template.git`
 
-## チーム層ファイル (Team-layer Files)
+## team 層ファイル (Team-layer Files)
 
-モードに応じて配置／削除する対象．`/sync-template` の「モード依存ファイル」と同一のリストに保つこと．
+モードに応じて配置／削除する対象．`/sync-template` の「team 層ファイル」と同一のリストに保つこと．
 
 ```
 docs/01_GUIDE/GUIDE_03_チーム開発ルール.md
@@ -161,6 +161,6 @@ Edit 後に `git diff CLAUDE.md` で確認する．
 
 - 本コマンドは**コミットしない**．変更は `chore/set-mode-*` ブランチに未コミットで乗るので，`/commit` で取り込む．
 - team ↔ solo の切替は共有設定の変更にあたる（GUIDE_03「共有設定の扱い」）．team プロジェクトでは専用 PR＋他メンバー 1 名 Approve を経てマージする．
-- team 層ファイルのリストは `/sync-template` の「モード依存ファイル」と一致させること．どちらかを増減したら両方を更新する．
+- team 層ファイルのリストは `/sync-template` の「team 層ファイル」と一致させること．どちらかを増減したら両方を更新する．
 - solo→team で取得する team 層ファイルはテンプレート HEAD 版．版の細かな追従は以後の `/sync-template` に任せる（`template-sync-sha` は本コマンドでは変更しない）．
 - team 層ファイルが `.claude/template-overrides.md`（テンプレート改変台帳）に登録されている場合，3-A.1 の上書きや 3-B.1 の削除でプロジェクトの改変が失われる．実行前に台帳を確認し，該当があればユーザーに提示して同意を得てから行う．

@@ -4,7 +4,7 @@ Claude Code と協働でプロジェクトを立ち上げ・実装するため�
 
 **個人開発（solo）とチーム開発（team）の 2 モード**を 1 つのテンプレートで提供する．`/setup` の冒頭でモードを選ぶだけで，チーム開発向けのルール・コマンドが有効化される．
 
-- **solo**: 1 人で開発．進捗は `CLAUDE.md` の進捗欄＋ `docs/PROGRESS.md` で追う．チーム層ファイル（GUIDE_03・`check_sync.sh`）は配置されない．
+- **solo**: 1 人で開発．進捗は `CLAUDE.md` の進捗欄＋ `docs/PROGRESS.md` で追う．team 層ファイル（GUIDE_03・`check_sync.sh`）は配置されない．
 - **team**: 複数人が Claude Code で開発．進捗・タスクは GitHub Issues と git 履歴で追い，直列運用・条件付きセルフマージ等のチームルール（GUIDE_03）と SessionStart の同期チェック（`check_sync.sh`）が有効になる．
 
 ※ Issue ベースのタスク管理コマンド（`/task-create`・`/task-start`・`/task-handoff`）は**両モード共通**で使用できる．
@@ -50,7 +50,7 @@ Remove-Item README.md
 - 手順 3 をリダイレクト `>` で書くと，Windows PowerShell 5.1 では UTF-16LE で出力され `/sync-template` が `.claude/template-sync-sha` を読めなくなる．`Set-Content -Encoding utf8` を使う（PowerShell 7 では `>` でも UTF-8 なので問題ない）
 - ※ `.git` の削除は取り消せない．テンプレートのクローン直後（手順 4）以外で実行しないこと
 
-その後 Claude Code を起動し，`/setup <project-name>` でプロジェクト立ち上げを開始する．`/setup` の冒頭で **solo / team のモードを選択**する（選択結果は `.claude/project-mode` に記録され，以降の `/sync-template` がモードに応じてチーム層ファイルを出し分ける）．以降，テンプレートの更新を取り込むときは `/sync-template` を実行する．
+その後 Claude Code を起動し，`/setup <project-name>` でプロジェクト立ち上げを開始する．`/setup` の冒頭で **solo / team のモードを選択**する（選択結果は `.claude/project-mode` に記録され，以降の `/sync-template` がモードに応じて team 層ファイルを出し分ける）．以降，テンプレートの更新を取り込むときは `/sync-template` を実行する．
 
 > 途中でモードを切り替える場合は **`/set-mode <solo|team>`** を実行する．team 層ファイル（GUIDE_03・`check_sync.sh`）の配置／削除，`settings.json` の hook 配線，`CLAUDE.md` の team 化／solo 化，`.claude/project-mode` の更新を一括で整合させる（`.claude/project-mode` を手で書き換えるだけでは切り替わらない）．
 
