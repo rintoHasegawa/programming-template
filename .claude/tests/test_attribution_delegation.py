@@ -51,6 +51,9 @@ FRONTMATTER_RE = re.compile(r"\A---\n.*?\n---\n", re.DOTALL)
 
 # 具体的なモデル名（ファミリー名・帰属行の実例）．frontmatter の `model:` 指定は帰属とは無関係なので除外する
 MODEL_NAME_RE = re.compile(r"\b(Opus|Sonnet|Haiku)\b|Claude\s+[A-Z][a-z]+\s+\d", re.IGNORECASE)
+# サブエージェント起動時のモデル指定（`model: opus` のようなバッククォートで囲んだインラインコード）は
+# 帰属行とは無関係なので判定から除く（Issue #74）．除外はこの形だけに絞り，地の文や帰属行に書いたモデル名は検出する
+MODEL_SPEC_INLINE_RE = re.compile(r"`model:\s*[A-Za-z0-9._-]+`")
 PRECEDENCE_RE = re.compile(r"自身の帰属指定.{0,10}(より)?優先")
 VERBATIM = "一字一句そのまま"
 
@@ -62,6 +65,11 @@ def read(path: str) -> str:
 
 def body_without_frontmatter(text: str) -> str:
     return FRONTMATTER_RE.sub("", text, count=1)
+
+
+def has_model_name(line: str) -> bool:
+    """起動時のモデル指定（`model: xxx`）を除いた上で，具体的なモデル名を含むか."""
+    return bool(MODEL_NAME_RE.search(MODEL_SPEC_INLINE_RE.sub("", line)))
 
 
 def section(text: str, title_part: str) -> str:
@@ -208,8 +216,23 @@ class TestNoHardcodedModelNames(unittest.TestCase):
         for path in ALL_FILES:
             with self.subTest(file=os.path.relpath(path, REPO_ROOT)):
                 body = body_without_frontmatter(read(path))
-                hits = [l for l in body.splitlines() if MODEL_NAME_RE.search(l)]
+                hits = [l for l in body.splitlines() if has_model_name(l)]
                 self.assertEqual(hits, [], f"具体的なモデル名が含まれる: {hits}")
+
+    def test_model_spec_exclusion_is_narrow(self):
+        """除外するのはバッククォートで囲んだ `model: xxx` だけ．帰属行や地の文のモデル名は検出する."""
+        self.assertFalse(has_model_name("Agent ツールで `subagent_type: general-purpose`，`model: opus` を指定する"))
+        self.assertFalse(has_model_name("`model: sonnet` と `model: haiku`"))
+        for line in (
+            "`Co-Authored-By: Claude Opus 4.5 <noreply@anthropic.com>` を付ける",
+            "Co-Authored-By: Claude Sonnet 4 を渡す",
+            "`model: opus` で起動し，帰属行は Opus と書く",
+            "model: opus を指定する",  # バッククォートが無い
+            "`model: opus を指定`",  # インラインコードが model 指定だけではない
+            "`Claude Haiku 4` を使う",
+        ):
+            with self.subTest(line=line):
+                self.assertTrue(has_model_name(line))
 
     def test_no_literal_coauthor_line_with_identity(self):
         # `Co-Authored-By: <名前> <メール>` 形式の具体的な帰属行の実例を書かない

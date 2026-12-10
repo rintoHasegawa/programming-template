@@ -41,6 +41,8 @@
 | `deps-analyst` | 依存更新 1 件の影響分析（破壊的変更の抽出・利用箇所の突き合わせ・推奨対応） | `/deps-update` |
 | `advisor` | 重要な価値判断・設計判断の相談役（Fable による熟考・助言．実装はしない）．Claude が自発的に呼んでよい基準（不可逆な設計判断の直前・同じ失敗が 2 回続いたとき）と上限（1 タスク 2 回，無人ループは 1 起動 3 回）は `/consult` skill に定める | `/consult`（`/auto-refactor`・`/auto-audit` からも上限付きで使用） |
 
+※ サブエージェントのモデルは，Agent ツールの `model` 引数 → エージェント定義の frontmatter の `model` → 環境変数 `CLAUDE_CODE_SUBAGENT_MODEL` → 親（メイン）のモデル，の順で決まる．`.claude/settings.json` の `env` で `CLAUDE_CODE_SUBAGENT_MODEL=opus` を既定にしているため，frontmatter に `model` を書いたエージェント（上表の各エージェント）はそのまま，`model` を書かずに作った自作エージェントや組み込みの `general-purpose`（`/auto-refactor`・`/auto-audit` の項目オーケストレータ等）は Opus で動き，メインのモデルを引き継がない（組み込みの `Explore`・`Plan` はこの変数だけでは変わらない）．frontmatter・`model` 引数より優先させる `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` は使わない（各エージェントの使い分けを潰すため）．※ Claude Code v2.1.251 より前はこの変数が frontmatter・`model` 引数より優先されるため，それ以降の版で使う．
+
 ## パイプラインの流れと人間の役割 (Pipeline & Human's Role)
 
 `/implement <タスク内容>` で開始する（作業ブランチは git-conventions ルールに従い作成される）．
