@@ -6,7 +6,7 @@
 仕様の正本:
     1. docs/01_GUIDE/GUIDE_01_プロジェクト立ち上げフロー.md「開発モードとファイル構成」のレイヤ表
        （共通層は solo・team 両方に存在する／team 層は team のみ）
-    2. .claude/skills/sync-template/SKILL.md「モード依存ファイル」＋ reference.md の
+    2. .claude/skills/sync-template/SKILL.md「team 層ファイル」＋ reference.md の
        `TEAM_LAYER_FILES`（team 層は solo プロジェクトに配置・更新・削除いずれもしない）
        および「同期対象外ファイル」＝ `SKIP_FILES`（`.claude/tests/` のみ．`.claude/hooks/tests/` は同期される）
     3. Issue #43「solo モードのプロジェクトで test_hooks.py の TestCheckSync が必ず失敗する」

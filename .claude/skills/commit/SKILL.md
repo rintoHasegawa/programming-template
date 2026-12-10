@@ -26,12 +26,13 @@ disable-model-invocation: true
 
 ops-runner エージェントを起動し，プロンプトに以下を含める:
 
-- 手順書: `.claude/skills/commit/reference.md` の「コミット実行手順」と `.claude/rules/git-conventions.md` を読んで従うこと（`push`／`merge` を指定した場合は，手順書のステップ 5 が指す `.claude/skills/commit/push-merge.md` も読ませる．コミットのみの場合は読ませない）
+- 手順書: `.claude/skills/commit/reference.md` の「コミット実行手順」と `.claude/rules/git-conventions.md` を読んで従うこと（`push`／`merge` を指定した場合は，手順書のステップ 5 が指す `.claude/skills/commit/push-merge.md` も読ませる．コミットのみの場合は読ませない．ただし**ワークツリーで作業している場合**は，コミットのみでも `push-merge.md` の「ワークツリーで作業した場合」を読ませる）
 - ステップ 1 の意図サマリ（またはメッセージ全文）．意図情報なしの場合はその旨
 - $ARGUMENTS（`push` / `merge` キーワードの有無を明示する）
+- 着手中の Issue 番号が分かっていれば渡す（`/task-start` から始めた作業等）．PR を作る場合，本文に `Closes #<番号>` を入れて Issue と紐付けさせるため
 - **帰属行（必須）**: あなた自身に与えられたコミット帰属行（`Co-Authored-By:` 行）と PR 帰属行を一字一句そのまま貼り，「コミットメッセージ・PR 本文の帰属行にはこれを使うこと」と指示する．ops-runner は軽量モデルのため，渡さないと自身のモデル名で帰属行を書いてしまう（ops-runner はエージェント定義の「コミット・PR の帰属行」により，渡された行を自身の帰属指定より優先する）．PR を作らない場合も PR 帰属行は渡してよい
 - 確認が必要な事態では停止して報告すること
-- **ワークツリーで作業している場合**（`.claude/rules/git-conventions.md`「ワークツリー」）: ワークツリーの絶対パスとブランチ名を渡し，「作業ディレクトリはこのワークツリーである．手順書の『ワークツリーで作業した場合』に従うこと」と指示する
+- **ワークツリーで作業している場合**（`.claude/rules/git-conventions.md`「ワークツリー」）: ワークツリーの絶対パスとブランチ名を渡し，「作業ディレクトリはこのワークツリーである．`.claude/skills/commit/push-merge.md` の『ワークツリーで作業した場合』に従うこと」と指示する
 
 ## ステップ 3: 結果報告 (Report)
 

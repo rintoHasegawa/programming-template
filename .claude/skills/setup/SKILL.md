@@ -55,12 +55,12 @@ GUIDE_01（プロジェクト立ち上げフロー）を読み，各フェーズ
 確定したら以下を行う:
 
 1. `.claude/project-mode` にモード（`solo` または `team` のいずれか 1 語）を書き出す．
-2. **solo の場合**: チーム層ファイルが clone で配置されていれば削除し，solo プロジェクトを clean に保つ:
+2. **solo の場合**: team 層ファイルが clone で配置されていれば削除し，solo プロジェクトを clean に保つ:
    - `docs/01_GUIDE/GUIDE_03_チーム開発ルール.md`
    - `.claude/hooks/check_sync.sh`
    - ※ `task-create` / `task-start` / `task-handoff` の各 skill は共通層（solo でも Issue ベースのタスク管理に使える）のため削除しない．
    - ※ `.claude/settings.json` はそのまま（solo でも `restrict_repo_access.py` を使う）．SessionStart(check_sync) の配線は追加しない．
-3. **team の場合**: 上記チーム層ファイルを残す．加えて:
+3. **team の場合**: 上記 team 層ファイルを残す．加えて:
    - `.claude/settings.json` に SessionStart フックを追記して `check_sync.sh` を配線する（既存の PreToolUse ブロックは保持する）:
      ```json
      "SessionStart": [
@@ -72,11 +72,11 @@ GUIDE_01（プロジェクト立ち上げフロー）を読み，各フェーズ
      ]
      ```
    - `.gitignore` に `.claude/settings.local.json` が無ければ追記する（個人設定用．GUIDE_03）．
-   - CLAUDE.md のチーム化は Phase 7 で行う（この時点ではまだ立ち上げ中で Issue/repo が無いため，進捗欄は setup 再開用にそのまま使う）．
+   - CLAUDE.md のチーム化は フェーズ 7 で行う（この時点ではまだ立ち上げ中で Issue/repo が無いため，進捗欄は setup 再開用にそのまま使う）．
 
 ### 進捗記録（立ち上げ中）
 
-立ち上げ中は repo/Issue がまだ無いため，**モードに関わらず** setup 再開のための進捗は `CLAUDE.md` の進捗欄（最新 1 行）＋ `docs/PROGRESS.md` に記録する．team モードでの「進捗を Issue で追う」への切り替えは Phase 7（実装開始）以降に適用する．
+立ち上げ中は repo/Issue がまだ無いため，**モードに関わらず** setup 再開のための進捗は `CLAUDE.md` の進捗欄（最新 1 行）＋ `docs/PROGRESS.md` に記録する．team モードでの「進捗を Issue で追う」への切り替えは フェーズ 7（実装開始）以降に適用する．
 
 ## フェーズ 1〜6: 各フェーズの実行
 
@@ -127,7 +127,7 @@ OK であれば `/commit` でコミットしてください（メッセージ例
 Dependabot alerts（"Vulnerabilities"）と Dependabot security updates はリポジトリごとに既定で OFF のため，モード（solo / team）に関わらず AI が `gh api` で有効化する．コマンド・検証・トラブル対応は本スキルの `reference.md`（`.claude/skills/setup/reference.md`）「GitHub リポジトリのセキュリティ設定」に従う．
 
 - `ENV_03_管理者用環境構築手順.md` には，GitHub リポジトリ作成の直後の手順として `reference.md` の有効化・検証コマンドを必ず転記する（`/setup` 後にリポジトリを作った場合に管理者が単体で実行できるようにするため）
-- ENV_03 を書き出したら，その場で `reference.md` の手順を 1 度実行する．リモート未作成で実行できなければ Phase 7 で再試行する
+- ENV_03 を書き出したら，その場で `reference.md` の手順を 1 度実行する．リモート未作成で実行できなければ フェーズ 7 で再試行する
 
 ### 依存バージョン更新の設定 (Dependabot Version Updates)
 
@@ -181,7 +181,7 @@ Dependabot alerts（"Vulnerabilities"）と Dependabot security updates はリ�
    - **solo モードの場合**は従来どおり（進捗欄＋ PROGRESS.md 運用）．
 2. 作成した全ドキュメントの一覧を表示する
 3. 最初の実装ステップを確認する
-4. **モードに関わらず**，「GitHub リポジトリのセキュリティ設定」（前述）を実行する（Phase 3 で有効化済みなら検証コマンドだけで確認する．リモートがまだ無ければ，リポジトリ作成後に ENV_03 のコマンドを実行するようユーザーに案内する）
+4. **モードに関わらず**，「GitHub リポジトリのセキュリティ設定」（前述）を実行する（フェーズ 3 で有効化済みなら検証コマンドだけで確認する．リモートがまだ無ければ，リポジトリ作成後に ENV_03 のコマンドを実行するようユーザーに案内する）
 5. CLAUDE.md の最終更新・進捗の更新をユーザーに確認してもらい，`/commit` でのコミットを案内する（前述「立ち上げ中の Git 運用」）．その後の `main` への取り込みも本スキルでは行わず，ユーザーに `/commit push`（または `/commit merge`）を案内する（最終更新のコミットと取り込みを 1 回の `/commit push` 等でまとめて行ってよい）
 6. **team モードの場合**は，AI に実施できない「管理者の初期設定」（GUIDE_03「管理者の初期設定」）をユーザーに案内する:
    - GitHub リポジトリ作成・メンバー招待

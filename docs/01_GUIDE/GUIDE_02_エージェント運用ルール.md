@@ -39,7 +39,7 @@
 | --- | --- | --- |
 | `ops-runner` | git・gh・検証コマンドの機械的な実行（手順書に忠実に従い，判断が要る事態では停止して報告する） | `/commit`・`/task-create`・`/task-start`・`/task-handoff`・`/deps-update` |
 | `deps-analyst` | 依存更新 1 件の影響分析（破壊的変更の抽出・利用箇所の突き合わせ・推奨対応） | `/deps-update` |
-| `advisor` | 重要な価値判断・設計判断の相談役（Fable による熟考・助言．実装はしない）．Claude が自発的に呼んでよい基準（不可逆な設計判断の直前・同じ失敗が 2 回続いたとき）と上限（1 タスク 2 回，無人ループは 1 起動 3 回）は `/consult` skill に定める | `/consult`（`/auto-refactor`・`/auto-audit` からも上限付きで使用） |
+| `advisor` | 重要な価値判断・設計判断の相談役（Fable による熟考・助言．実装はしない）．Claude が自発的に呼んでよい基準（不可逆な設計判断の直前・同じ失敗が 2 回続いたとき）と上限（1 タスク 2 回，無人運転ループは 1 起動 3 回）は `/consult` skill に定める | `/consult`（`/auto-refactor`・`/auto-audit` からも上限付きで使用） |
 
 ※ サブエージェントのモデルは，Agent ツールの `model` 引数 → エージェント定義の frontmatter の `model` → 環境変数 `CLAUDE_CODE_SUBAGENT_MODEL` → 親（メイン）のモデル，の順で決まる．`.claude/settings.json` の `env` で `CLAUDE_CODE_SUBAGENT_MODEL=opus` を既定にしているため，frontmatter に `model` を書いたエージェント（上表の各エージェント）はそのまま，`model` を書かずに作った自作エージェントや組み込みの `general-purpose`（`/auto-refactor`・`/auto-audit` の項目オーケストレータ等）は Opus で動き，メインのモデルを引き継がない（組み込みの `Explore`・`Plan` はこの変数だけでは変わらない）．frontmatter・`model` 引数より優先させる `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` は使わない（各エージェントの使い分けを潰すため）．※ Claude Code v2.1.251 より前はこの変数が frontmatter・`model` 引数より優先されるため，それ以降の版で使う．
 
@@ -69,7 +69,7 @@
 - `/auto-refactor`（リファクタ／ドキュメント整理ループ）→ `refactor/` 専用ブランチ
 - `/auto-audit`（バグ／脆弱性の巡回監査ループ．発見を裏取り後，再現テストで正しさを担保できるものだけ自動修正し，それ以外は台帳へ報告）→ `fix/` 専用ブランチ
 
-※ **例外（Dependabot PR の取り込み）**: `/deps-update` は，Dependabot が作成した依存更新 PR に限り，ゲート（メジャー更新でない・競合なし・CI 緑またはローカル検証緑）を満たすものを `gh pr merge --merge` で `main` に取り込む．これは「Claude が `main` へマージする」唯一の承認済み例外であり，ユーザーが明示的に起動した時のみ動く．メジャー更新・CI 赤・PR が付かない alert は影響分析付きで報告し，人間が判断する（`.claude/skills/deps-update/SKILL.md`）．
+※ **例外（Dependabot PR の取り込み）**: `/deps-update` は，Dependabot が作成した依存更新 PR に限り，ゲート（メジャー更新でない・競合なし・CI 緑またはローカル検証緑）を満たすものを `gh pr merge --merge` で `main` に取り込む．これは「ユーザーが PR ごとにマージを指示しないまま，Claude が `main` へマージする」唯一の承認済み例外であり，ユーザーが明示的に起動した時のみ動く（`/commit merge` はユーザーがそのマージ自体を指示する操作なので，この例外には当たらない）．メジャー更新・CI 赤・PR が付かない alert は影響分析付きで報告し，人間が判断する（`.claude/skills/deps-update/SKILL.md`）．
 
 ## 進捗記録の運用ルール（CLAUDE.md / PROGRESS.md）
 

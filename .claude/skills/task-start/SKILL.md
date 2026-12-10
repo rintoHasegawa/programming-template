@@ -1,7 +1,7 @@
 ---
 name: task-start
 model: inherit
-description: "既存 Issue を拾って作業を開始する（アサイン・ボード In Progress・作業ブランチ作成）．Issue の内容から人間の判断が要るかを見極め，不要（または数問の質問で解消できる）ならそのまま /implement に進む．solo / team 両モードで使用できる．"
+description: "既存 Issue を拾って作業を開始する（アサイン・ボード In Progress（`.claude/project-board` がある場合）・作業ブランチ作成）．Issue の内容から人間の判断が要るかを見極め，不要（または数問の質問で解消できる）ならそのまま /implement に進む．solo / team 両モードで使用できる．"
 argument-hint: "<Issue 番号> [--prep-only]"
 ---
 
@@ -26,7 +26,7 @@ ops-runner エージェントを起動し，プロンプトに以下を含める
 - 対象の Issue 番号
 - **ブランチ名**: Issue の内容を把握している場合（同セッションで `/task-create` した直後等）は `.claude/rules/git-conventions.md` の命名規則で決めて渡す．把握していなければ ops-runner に規約どおり提案・作成させ，報告で名前を確認する
 - 確認が必要な事態（未コミット変更・未マージブランチ・進行中タスクあり・他人アサイン等）では，該当項目をまとめて停止・報告すること
-- 報告には Issue の本文とコメント（`/task-handoff` の引継ぎメモを含む）を**要約せずそのまま**含めること
+- 報告には Issue の本文とコメント（`/task-handoff` の進捗メモを含む）を**要約せずそのまま**含めること
 
 ## ステップ 3: 確認の仲介 (Confirm)
 
@@ -68,7 +68,7 @@ ops-runner の報告をもとに以下を提示する（A・B では `/implement
 A・B（および C で合意した後）は，Skill ツールで `implement` skill を起動する．引数（タスク内容）には以下を含める:
 
 - Issue 番号・タイトル・URL
-- Issue の本文（コメントに仕様の追記・引継ぎメモがあればその要点も）
+- Issue の本文（コメントに仕様の追記・進捗メモがあればその要点も）
 - B の質問への回答・C で合意した内容・判定時に採用した前提（「確定事項」として明記する）
 
 以降は `implement` skill の手順（Phase 1 後の人間による動作確認等）に従う．`/implement` の完了後もコミットは行わず，`/commit` を案内するだけにする（CLAUDE.md「Git 運用」）．

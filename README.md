@@ -4,7 +4,7 @@ Claude Code と協働でプロジェクトを立ち上げ・実装するため�
 
 **個人開発（solo）とチーム開発（team）の 2 モード**を 1 つのテンプレートで提供する．`/setup` の冒頭でモードを選ぶだけで，チーム開発向けのルール・コマンドが有効化される．
 
-- **solo**: 1 人で開発．進捗は `CLAUDE.md` の進捗欄＋ `docs/PROGRESS.md` で追う．チーム層ファイル（GUIDE_03・`check_sync.sh`）は配置されない．
+- **solo**: 1 人で開発．進捗は `CLAUDE.md` の進捗欄＋ `docs/PROGRESS.md` で追う．team 層ファイル（GUIDE_03・`check_sync.sh`）は配置されない．
 - **team**: 複数人が Claude Code で開発．進捗・タスクは GitHub Issues と git 履歴で追い，直列運用・条件付きセルフマージ等のチームルール（GUIDE_03）と SessionStart の同期チェック（`check_sync.sh`）が有効になる．
 
 ※ Issue ベースのタスク管理コマンド（`/task-create`・`/task-start`・`/task-handoff`）は**両モード共通**で使用できる．
@@ -50,7 +50,7 @@ Remove-Item README.md
 - 手順 3 をリダイレクト `>` で書くと，Windows PowerShell 5.1 では UTF-16LE で出力され `/sync-template` が `.claude/template-sync-sha` を読めなくなる．`Set-Content -Encoding utf8` を使う（PowerShell 7 では `>` でも UTF-8 なので問題ない）
 - ※ `.git` の削除は取り消せない．テンプレートのクローン直後（手順 4）以外で実行しないこと
 
-その後 Claude Code を起動し，`/setup <project-name>` でプロジェクト立ち上げを開始する．`/setup` の冒頭で **solo / team のモードを選択**する（選択結果は `.claude/project-mode` に記録され，以降の `/sync-template` がモードに応じてチーム層ファイルを出し分ける）．以降，テンプレートの更新を取り込むときは `/sync-template` を実行する．
+その後 Claude Code を起動し，`/setup <project-name>` でプロジェクト立ち上げを開始する．`/setup` の冒頭で **solo / team のモードを選択**する（選択結果は `.claude/project-mode` に記録され，以降の `/sync-template` がモードに応じて team 層ファイルを出し分ける）．以降，テンプレートの更新を取り込むときは `/sync-template` を実行する．
 
 > 途中でモードを切り替える場合は **`/set-mode <solo|team>`** を実行する．team 層ファイル（GUIDE_03・`check_sync.sh`）の配置／削除，`settings.json` の hook 配線，`CLAUDE.md` の team 化／solo 化，`.claude/project-mode` の更新を一括で整合させる（`.claude/project-mode` を手で書き換えるだけでは切り替わらない）．
 
@@ -59,6 +59,7 @@ Remove-Item README.md
 - `/setup <project-name>` — GUIDE_01 に従いプロジェクト立ち上げを対話的に進行（solo/team を選択．環境構築は手順書を書いた後に実際に構築まで行う．成果物はファイルに書き出してからレビューを受け，コミットは人間が `/commit` で行う．ブランチは `chore/project-setup`．GitHub リポジトリの Dependabot alerts / security updates を `gh api` で有効化し，`.github/dependabot.yml` も生成）
 - `/implement <タスク>` — 実装パイプライン（コーディング →（任意の検証）→ テスト →（指定時のみ）リファクタリング）
 - `/verify [観点]` — ローカル環境（およびプロファイルが許可した検証用環境）で動作とエッジケースを Claude に確認させ，人間が確認すべき範囲を絞る（検証プロファイル `.claude/verify-profile.md` を用意したプロジェクトのみ．雛形は `.claude/skills/verify/profile-template.md`．人間の動作確認は無くならない）
+- `/consult [論点]` — 重要な設計判断・価値判断を最上位モデル（advisor エージェント）に相談する（メインのモデルは切り替えない．Claude が自発的に使うのは不可逆な設計判断の直前と同じ失敗が 2 回続いたときに限り，1 タスク 2 回まで）
 - `/commit` / `/commit push` / `/commit merge` — コミット作成（`push` でプッシュと PR 作成まで，`merge` でマージ・プルまで）
 - `/auto-refactor` / `/auto-audit` — 無人運転ループ（リファクタ／ドキュメント整理，バグ／脆弱性の巡回監査）．専用ブランチへ自律コミットし，push・PR・マージはしない
 - `/deps-update` — Dependabot の依存更新 PR と alert を処理（メジャー更新でなく CI／ローカル検証が緑の PR は `main` に自動マージ，メジャー更新・CI 赤・修正版なし alert は影響分析付きで報告．`/deps-update report` で報告のみ）

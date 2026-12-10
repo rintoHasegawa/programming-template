@@ -1,7 +1,7 @@
 ---
 name: set-mode
 model: inherit
-description: "開発モード（solo / team）を切り替える．チーム層ファイル・settings.json・CLAUDE.md・.claude/project-mode を一括で整合させる．"
+description: "開発モード（solo / team）を切り替える．team 層ファイル・settings.json・CLAUDE.md・.claude/project-mode を一括で整合させる．"
 argument-hint: "<solo | team>"
 ---
 
@@ -14,9 +14,9 @@ argument-hint: "<solo | team>"
 
 テンプレート URL: `https://github.com/rintoHasegawa/programming-template.git`
 
-## チーム層ファイル (Team-layer Files)
+## team 層ファイル (Team-layer Files)
 
-モードに応じて配置／削除する対象．`/sync-template` の「モード依存ファイル」と同一のリストに保つこと．
+モードに応じて配置／削除する対象．`/sync-template` の「team 層ファイル」と同一のリストに保つこと．
 
 ```
 docs/01_GUIDE/GUIDE_03_チーム開発ルール.md
@@ -27,7 +27,7 @@ docs/01_GUIDE/GUIDE_03_チーム開発ルール.md
 
 ## ステップ 1: 事前確認 (Pre-check)
 
-1. `git status` でワーキングツリーがクリーンか確認する．未コミットの変更がある場合は「⚠ コミットされていない変更があります．先にコミットまたは stash してから再実行してください．」と伝えて中断する．
+1. `git status` で作業ツリーがクリーンか確認する．未コミットの変更がある場合は「⚠ コミットされていない変更があります．先にコミットまたは stash してから再実行してください．」と伝えて中断する．
 2. `$ARGUMENTS` を確認する．`solo` または `team` のいずれかであること．未指定・不正な値なら「切替先を `solo` または `team` で指定してください（例: `/set-mode team`）」と伝えて終了する．
 3. 現在のモードを取得する（`.claude/project-mode` が無ければ `solo` 扱い）:
    ```bash
@@ -87,7 +87,7 @@ Edit 後に `git diff .claude/settings.json` で結果を確認する（`Session
 
 ### 3-A.3 CLAUDE.md を team 化
 
-`CLAUDE.md` を Read し，`/setup` の Phase 7（team 化）および GUIDE_03 に合わせて以下を反映する（既に反映済みの項目は触らない）:
+`CLAUDE.md` を Read し，`/setup` のフェーズ 7（team 化）および GUIDE_03 に合わせて以下を反映する（既に反映済みの項目は触らない）:
 
 - **「開発進捗」節**を，進捗欄（最新 1 行）ではなく **Issues ポインタ**に置き換える（例:「進捗・タスクは GitHub Issues と git 履歴で追う（GUIDE_03）．現在のタスクは `gh issue list` で確認する．`CLAUDE.md` には進捗を書かない．」）．
 - **「必須ルール（コード実装時）」に「チーム開発（GUIDE_03 準拠）」小節を追加**する（直列運用・Issue ベースのタスク管理・`/task-create`／`/task-start`／`/task-handoff` の案内・条件付きセルフマージ・共有設定変更は専用 PR＋他メンバー 1 名 Approve 必須）．
@@ -161,6 +161,6 @@ Edit 後に `git diff CLAUDE.md` で確認する．
 
 - 本コマンドは**コミットしない**．変更は `chore/set-mode-*` ブランチに未コミットで乗るので，`/commit` で取り込む．
 - team ↔ solo の切替は共有設定の変更にあたる（GUIDE_03「共有設定の扱い」）．team プロジェクトでは専用 PR＋他メンバー 1 名 Approve を経てマージする．
-- team 層ファイルのリストは `/sync-template` の「モード依存ファイル」と一致させること．どちらかを増減したら両方を更新する．
+- team 層ファイルのリストは `/sync-template` の「team 層ファイル」と一致させること．どちらかを増減したら両方を更新する．
 - solo→team で取得する team 層ファイルはテンプレート HEAD 版．版の細かな追従は以後の `/sync-template` に任せる（`template-sync-sha` は本コマンドでは変更しない）．
 - team 層ファイルが `.claude/template-overrides.md`（テンプレート改変台帳）に登録されている場合，3-A.1 の上書きや 3-B.1 の削除でプロジェクトの改変が失われる．実行前に台帳を確認し，該当があればユーザーに提示して同意を得てから行う．
