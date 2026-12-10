@@ -340,8 +340,8 @@ done
    - 同一 hook の command 変更（例: `restrict_repo_access.py` の起動方法変更）はテンプレート版に合わせる．旧形式の `python .claude/hooks/<名前>.py` や相対パスの `bash .claude/hooks/run_python.sh [--fail-closed] .claude/hooks/<名前>.py` は `bash "$CLAUDE_PROJECT_DIR/.claude/hooks/run_python.sh" [--fail-closed] "$CLAUDE_PROJECT_DIR/.claude/hooks/<名前>.py"`（JSON 内では `"` を `\"` にエスケープ）に置き換える（`--fail-closed` はテンプレート版と同じく `restrict_repo_access.py` にのみ付ける）．`run_python.sh` が同期で配置済みであることも確認する．team の SessionStart の `bash .claude/hooks/check_sync.sh` も同様に `bash "$CLAUDE_PROJECT_DIR/.claude/hooks/check_sync.sh"` に置き換える（相対パスだと作業フォルダが移ったときにフックが見つからない）
    - 同一 hook の matcher 変更（例: `restrict_repo_access.py` の対象ツールに `NotebookEdit`・`PowerShell` を追加）もテンプレート版に合わせる．プロジェクトが独自に足したツール名があれば残す
    - solo モードで SessionStart(check_sync) が無い場合は，team 専用の配線を勝手に追加しない
-4. `hooks` 以外のキーも同じ方針でマージする．特に `permissions.allow` は，テンプレート側に追加されたルール（`Bash(gh pr merge:*)` 等．auto mode で ops-runner にマージを実行させるために必要）を既存へ追加し，プロジェクトが独自に足したルールは残す（削除しない）
-5. `git diff .claude/settings.json` で結果を表示しユーザーに確認する．**permissions の変更はセッション再起動後に反映される**ため，追加があった場合は再起動が必要な旨をユーザーに伝える
+4. `hooks` 以外のキーも同じ方針でマージする．特に `permissions.allow` は，テンプレート側に追加されたルール（`Bash(gh pr merge:*)` 等．auto mode で ops-runner にマージを実行させるために必要）を既存へ追加し，プロジェクトが独自に足したルールは残す（削除しない）．`env` は，テンプレート側で増えた変数（`CLAUDE_CODE_SUBAGENT_MODEL` 等）を既存へ追加し，プロジェクトが独自に足した変数・値を変えた変数は残す
+5. `git diff .claude/settings.json` で結果を表示しユーザーに確認する．**permissions・`env` の変更はセッション再起動後に反映される**ため，追加があった場合は再起動が必要な旨をユーザーに伝える
 
 ### `.claude/template-overrides.md`
 
