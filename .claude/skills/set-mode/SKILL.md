@@ -89,8 +89,7 @@ Edit 後に `git diff .claude/settings.json` で結果を確認する（`Session
 
 `CLAUDE.md` を Read し，`/setup` のフェーズ 7（team 化）および GUIDE_03 に合わせて以下を反映する（既に反映済みの項目は触らない）:
 
-- **「開発進捗」節**を，進捗欄（最新 1 行）ではなく **Issues ポインタ**に置き換える（例:「進捗・タスクは GitHub Issues と git 履歴で追う（GUIDE_03）．現在のタスクは `gh issue list` で確認する．`CLAUDE.md` には進捗を書かない．」）．
-- **「必須ルール（コード実装時）」に「チーム開発（GUIDE_03 準拠）」小節を追加**する（直列運用・Issue ベースのタスク管理・`/task-create`／`/task-start`／`/task-handoff` の案内・条件付きセルフマージ・共有設定変更は専用 PR＋他メンバー 1 名 Approve 必須）．
+- **「必須ルール（コード実装時）」に「チーム開発（GUIDE_03 準拠）」小節を追加**する（直列運用・Issue ベースのタスク管理（進捗・タスクは GitHub Issues と git 履歴で追い，現在のタスクは `gh issue list` で確認する）・`/task-create`／`/task-start`／`/task-handoff` の案内・条件付きセルフマージ・共有設定変更は専用 PR＋他メンバー 1 名 Approve 必須）．
 - **「Git 運用」小節**に，セッション開始時の `[sync-check]` 警告を必ず認識する旨の 1 行を追加する．
 - **「ドキュメント」→「01_GUIDE」一覧**に `GUIDE_03` の行を追加する．
 
@@ -123,15 +122,8 @@ rm -f \
 
 `CLAUDE.md` を Read し，team 化で加えた箇所を元の solo 既定へ戻す:
 
-- **「開発進捗」節**を solo 既定の骨組みに戻す．team 化で Issues ポインタになっているため，進捗欄（最新 1 行）＋案内コメントの形へ置き換える:
-  ```markdown
-  ## 開発進捗
-
-  最新: <直近の状況を 1 行．不明なら「（git 履歴 / 旧 Issue を参照）」>
-  ※ 本欄は**最新ステップ 1 行のみ上書き更新**．詳細な進捗履歴は docs/PROGRESS.md に追記する．運用ルールは .claude/rules/progress-log.md 参照．
-  ```
-  「最新」行に入れる現状はユーザーに確認する（team 期間の進捗は Issues / git 履歴にあるため，ここへ移し替える必要はない）．
 - **「チーム開発（GUIDE_03 準拠）」小節を削除**する．
+- 進捗欄（「開発進捗」節）は追加しない．進捗をファイルに書かない運用は solo・team 共通である（GUIDE_02「作業記録の残し方」）．以前の team 化で置いた Issues ポインタの「開発進捗」節が残っていれば削除する（直近の流れは「Git 運用」小節の `git log`・`gh pr list --state merged` の行で案内されている）．
 - **「Git 運用」小節**の `[sync-check]` 警告の行を削除する．
 - **「ドキュメント」→「01_GUIDE」一覧**から `GUIDE_03` の行を削除する（GUIDE_04 以降のプロジェクト固有ドキュメントがあれば残す）．
 
@@ -140,7 +132,6 @@ Edit 後に `git diff CLAUDE.md` で確認する．
 ### 3-B.4 その他
 
 - `echo solo > .claude/project-mode` でモードを記録する．
-- `docs/PROGRESS.md` が無い場合は，solo 運用のため骨組みを用意するか確認する（テンプレート由来のファイルなので通常は存在する）．
 
 ## ステップ 4: 結果報告 (Report)
 

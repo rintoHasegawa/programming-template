@@ -26,7 +26,7 @@
 | 共通層 | `GUIDE_01`・`GUIDE_02`，`.claude/rules/` のすべて，`.claude/agents/`，`.claude/hooks/`（`check_sync.sh` 以外．`restrict_repo_access.py`・`notify.py`・`run_python.sh`・`tests/`），`settings.json`（SessionStart 配線以外），`.claude/template-overrides.md`（雛形），skills（`commit`（+ `reference.md`・`push-merge.md`）・`implement`・`setup`（+ `reference.md`）・`sync-template`（+ `reference.md`）・`set-mode`・`auto-refactor`（+ `rules.md`・`item.md`）・`auto-audit`（+ `rules.md`・`item.md`）・`consult`・`deps-update`（+ `reference.md`）・`verify`（+ `profile-template.md`）・`task-create`・`task-start`（+ `reference.md`）・`task-handoff`） | solo・team 両方 |
 | team 層 | `GUIDE_03`，`.claude/hooks/check_sync.sh`，`settings.json` の SessionStart 配線 | team のみ |
 
-- `.claude/rules/` はすべて共通層だが，進捗記録ルール（`progress-log`）だけは team モードで運用上**上書き**される（進捗は `CLAUDE.md`／`docs/PROGRESS.md` ではなく GitHub Issues と git 履歴で追う．GUIDE_03）．
+- 作業の記録先（PR の本文・関係するドキュメント・Issue）の振り分けは solo・team 共通（GUIDE_02「作業記録の残し方」）．team モードではこれに加えて，タスクを GitHub Issues で追う（GUIDE_03）．
 - team 層ファイルの配置・削除は `/set-mode` が一括で行い，`/sync-template` は `.claude/project-mode` を見て team 層の同期可否を判定する．team 層ファイルの正確なリストは `/set-mode`・`/sync-template` の定義に持たせており，増減時は両者を一致させること．
 - テンプレート由来のファイルをプロジェクトの都合で意図的に変更した場合は，`.claude/template-overrides.md`（テンプレート改変台帳）に方針（`keep` / `merge` / `ask`）と理由を記録する（`.claude/rules/template-customization.md`）．`/sync-template` は台帳を読み，登録ファイルをテンプレート版で上書きせず方針に従って処理する．未登録でも前回同期版から改変されたファイルは上書き前に確認される．
 
@@ -69,8 +69,9 @@
   - リポジトリ内で完結する操作（プロジェクト初期化・依存インストール・設定ファイル生成・ビルドや起動の疎通確認・`gh` でのリポジトリ設定）はそのまま実行する
   - ツール導入（SDK・ランタイム・CLI のインストール，`docker build`，dev container の起動）は実行するコマンド・バージョン・入る場所を提示して**都度承認を得てから**実行する
   - 外部サービスのコンソール操作・アカウント作成・対話ログイン（`gh auth login` 等）・クレデンシャルの発行はユーザーが行う
-- **AI に依頼できること**: 環境構築手順書の作成，設定ファイルの生成，`.gitignore` の作成，Dockerfile や devcontainer.json 等の構築用ファイルの作成，GitHub リポジトリのセキュリティ設定・`.github/dependabot.yml` の生成（後述），検証プロファイル（`.claude/verify-profile.md`．任意．後述）の記入
+- **AI に依頼できること**: 環境構築手順書の作成，設定ファイルの生成，`.gitignore` の作成，Dockerfile や devcontainer.json 等の構築用ファイルの作成，GitHub リポジトリのセキュリティ設定・マージコミットのメッセージ設定・`.github/dependabot.yml` の生成（後述），検証プロファイル（`.claude/verify-profile.md`．任意．後述）の記入
 - **GitHub リポジトリのセキュリティ設定**: GitHub の Settings → Code security にある **Dependabot alerts**（既知脆弱性の検出．"Vulnerabilities" として表示される）と **Dependabot security updates** はリポジトリごとに既定で OFF のため，リポジトリを作成したら必ず有効化する．モードに関わらず `/setup` が `gh api` で有効化・検証する（コマンド・検証・トラブル対応は `.claude/skills/setup/reference.md`「GitHub リポジトリのセキュリティ設定」）．`/setup` 時点でリポジトリが無い場合は，`ENV_03_管理者用環境構築手順.md` に転記した同じコマンドをリポジトリ作成後に実行する．
+- **マージコミットのメッセージ設定**: 作業の動機・設計判断・失敗パターンは PR の本文に書く（GUIDE_02「作業記録の残し方」）．それを git 履歴にも残すため，マージコミットのタイトルを PR のタイトル，本文を PR の本文にする設定（`merge_commit_title=PR_TITLE`・`merge_commit_message=PR_BODY`）を，モードに関わらず `/setup` が `gh api` で行い検証する（コマンド・検証・トラブル対応は `.claude/skills/setup/reference.md`「マージコミットのメッセージ設定」）．`/setup` 時点でリポジトリが無い場合の扱いは上記のセキュリティ設定と同じ．
 - **依存バージョン更新（Dependabot version updates）**: 上記とは別に，依存パッケージを定期的に最新化する PR を作らせるため，`/setup` が技術スタックに合わせて `.github/dependabot.yml` を必ず生成する（週 1 回・マイナー／パッチをまとめる・`[update]` プレフィックス．エコシステム対応表と雛形は `.claude/skills/setup/reference.md`「依存バージョン更新の設定」）．Dependabot が作る PR と alert の処理は `/deps-update` で行う（ゲートを満たす PR を自動マージし，メジャー更新等は分析付きで報告．GUIDE_02「コミットルール」の例外）．
 - **Claude Code の権限設定（`.claude/settings.json`）**: テンプレート同梱の `permissions.allow`（`Bash(gh pr merge:*)`）は，auto mode で ops-runner に `/commit merge`・`/deps-update` のマージを実行させるために必要なので削除しない（変更はセッション再起動後に反映）．マージが分類器に止められた場合の切り分けと対処は `.claude/skills/commit/push-merge.md`「gh コマンドが実行される前にブロックされた場合」を参照．`env` の `CLAUDE_CODE_SUBAGENT_MODEL`（サブエージェントの既定モデルを `opus` にする設定）の意味と扱いは GUIDE_02「補助エージェント」の注記を参照．
 - **リポジトリ外アクセス制限フック（`.claude/hooks/restrict_repo_access.py`）**: 目的は「リポジトリ外のファイルの**削除**と**既存ファイルの上書き**（取り返しのつかない操作）だけを確実に止める」こと．テンプレート同梱の `.claude/settings.json` が `PreToolUse` で呼ぶ．
@@ -148,7 +149,7 @@
 ## 規約整備 (Coding Standards)
 
 技術スタックに応じたプロジェクト固有の規約を作成する．
-汎用の規約（Git 運用・ドキュメント書式・ファイル命名・進捗記録・テンプレート改変記録・フックのクロスプラットフォーム対応）はテンプレートの `.claude/rules/` に含まれているため，ここでは技術スタック固有の規約を追加する．
+汎用の規約（Git 運用・ドキュメント書式・ファイル命名・テンプレート改変記録・フックのクロスプラットフォーム対応）はテンプレートの `.claude/rules/` に含まれているため，ここでは技術スタック固有の規約を追加する．
 
 - **基本方針**: 言語・フレームワークの公式ガイドラインや広く採用されている標準規約に則る（例: Effective Dart，PEP 8，Google Style Guide 等）．プロジェクト固有のルールは標準と異なる部分のみ定義する．
 - **置き場所**: 「コードを書くときは常に X せよ」という指示型の規約は，docs ではなく **path-scoped rule**（`.claude/rules/*.md` の frontmatter に `paths:` を付けたもの）として作成する．該当ファイルの編集時に自動ロードされるため，規約の読ませ忘れが起きない．アーキテクチャの背景説明や設計判断の記録など「読み物・参照資料」は従来どおり docs（`04_SPEC`／`05_TECH`）に置く．
@@ -186,13 +187,11 @@ AI は毎回新しい会話で始まるため，このファイルが唯一の�
 ### 記載すべき内容
 
 - **プロジェクト概要**: プロジェクト名，目的，技術スタックの要約
-- **開発進捗**: 現在のステップ（最新 1 行のみ）．詳細な進捗履歴は `docs/PROGRESS.md` に追記する（進捗記録ルール `.claude/rules/progress-log.md` 参照）
 - **必須ルール**: AI が実装時に必ず守るべきルール（コーディング規約，コミット前チェック等の要点）
 - **ドキュメント一覧**: docs/ 内のファイルへの参照パス
 
 ### 更新タイミング
 
-- ステップの完了時に開発進捗を更新する（CLAUDE.md は最新 1 行に上書き，`docs/PROGRESS.md` は末尾に追記）
 - ドキュメントの追加・削除・リネーム時に参照パスを更新する
 - 必須ルールに変更があった場合に反映する
 
@@ -201,5 +200,5 @@ AI は毎回新しい会話で始まるため，このファイルが唯一の�
 - CLAUDE.md は AI が毎回読み込むため，簡潔に保つ．詳細は docs/ のドキュメントに委ね，CLAUDE.md には要点と参照先のみ記載する．
 - CLAUDE.md はメインだけでなくサブエージェントにも読み込まれる．置くのは「どの作業でも守るべきこと」に限り，特定の作業でしか使わない手順は，その作業を担う skill・エージェント定義・path-scoped rule（該当ファイルに触れた時だけ読み込まれる）に書く．
 - **間違えると取り返しがつかない事項は，長くても CLAUDE.md に残す**．Git 運用（自発的にコミットしない・`main` に直接 push しない，およびその承認済みの例外）と，手動確認が必要な作業（リポジトリ外のファイル操作等）がこれにあたる．これらは「必要になったら読む」方式だと読まれないまま操作される恐れがあり，例外の一覧は「ユーザーが事前に承認した範囲」を示す根拠でもあるため，常に読み込まれる場所に置く．
-- 進捗記録は二段構成（CLAUDE.md = 最新 1 行 / `docs/PROGRESS.md` = 追記型フルログ）で管理する．詳細は `.claude/rules/progress-log.md` を参照．
+- 進捗は CLAUDE.md に書かない．直近の流れは `git log` と `gh pr list --state merged` で確認し，作業の記録（動機・設計判断・教訓・次にやること）は GUIDE_02「作業記録の残し方」の振り分けに従う（CLAUDE.md に進捗欄を置くと，並行する PR がほぼ必ずそこで競合するため）．
 - プロジェクト固有のルールが増えたら，docs/ に独立ファイルとして切り出し，CLAUDE.md からはリンクで参照する．

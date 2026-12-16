@@ -1,6 +1,6 @@
 # setup リファレンス (Setup Reference)
 
-`/setup`（`SKILL.md`）から参照される実行手順集（`gh` CLI で行うリポジトリ設定，`.github/dependabot.yml` の生成規則，フェーズごとのコミットの案内，環境構築の実行）．`/setup` の途中で AI が実行するほか，`/setup` 完了後にリポジトリを作成した場合などに管理者（人間）が単体で実行する runbook としても使う．
+`/setup`（`SKILL.md`）から参照される実行手順集（`gh` CLI で行うリポジトリ設定（セキュリティ設定・マージコミットのメッセージ設定），`.github/dependabot.yml` の生成規則，フェーズごとのコミットの案内，環境構築の実行）．`/setup` の途中で AI が実行するほか，`/setup` 完了後にリポジトリを作成した場合などに管理者（人間）が単体で実行する runbook としても使う．
 
 ## GitHub リポジトリのセキュリティ設定 (GitHub Repository Security Settings)
 
@@ -49,6 +49,38 @@ GitHub の Settings → Code security にある **Dependabot alerts**（既知�
 
 - `.github/dependabot.yml` は「依存バージョンの定期更新 PR」の設定であり，上記の脆弱性検出とは別物（次節）．上記の有効化は `dependabot.yml` の有無に関係なく動く
 - アカウント設定（Settings → Code security → "Automatically enable for new repositories"）を ON にしておけば以後の新規リポジトリは自動で有効になるが，テンプレートとしてはリポジトリ単位で確実に有効化する前提で運用する
+
+## マージコミットのメッセージ設定 (Merge Commit Message Settings)
+
+PR を「Create a merge commit」でマージしたときのマージコミットのメッセージは，既定では「Merge pull request #N from ...」とブランチ名だけになる．テンプレートでは作業の動機・設計判断・失敗パターンを PR の本文に書く（GUIDE_02「作業記録の残し方」）ため，マージコミットのタイトルを PR のタイトル，本文を PR の本文にする設定にして，それらを git 履歴にも残す（`git log --grep <語>` で探せるようにする）．モード（solo / team）に関わらず，プロジェクトの GitHub リポジトリが存在する時点で設定する．前提（`gh auth login` 済み・admin 権限・リポジトリの clone 内で実行）は「GitHub リポジトリのセキュリティ設定」と同じ．
+
+### 手順 (Procedure)
+
+1. リモートの有無を確認する（「GitHub リポジトリのセキュリティ設定」の手順 1 と同じ．失敗したらこの手順もスキップし，同じように案内する）
+2. 設定する（冪等なので再実行してよい）:
+
+   ```bash
+   gh api -X PATCH repos/{owner}/{repo} -f merge_commit_title=PR_TITLE -f merge_commit_message=PR_BODY
+   ```
+
+3. 設定を検証する:
+
+   ```bash
+   gh api repos/{owner}/{repo} --jq '.merge_commit_title + " " + .merge_commit_message'   # 「PR_TITLE PR_BODY」なら設定済み
+   ```
+
+4. 結果をユーザーに報告する
+
+### トラブルシューティング (Troubleshooting)
+
+| 症状 | 原因 | 対処 |
+| --- | --- | --- |
+| `PATCH` が 403・404 | 「GitHub リポジトリのセキュリティ設定」のトラブルシューティングと同じ | 同節の対処に従う．手動で設定する場合は GitHub の Settings → General → Pull Requests → 「Allow merge commits」の「Default commit message」で「Pull request title and description」を選ぶ |
+
+### 補足 (Notes)
+
+- この設定は `gh pr merge --merge` で `--subject`・`--body` を付けないときに使われる．`/commit merge` と `/deps-update` のマージはこれらを付けない（付けるとこの設定が上書きされる）
+- Dependabot の PR は本文にリリースノート等を含むため，`/deps-update` でマージしたコミットのメッセージは長くなる．履歴の検索の妨げにはならないので，そのままにする
 
 ## 依存バージョン更新の設定 (Dependabot Version Updates)
 
@@ -155,10 +187,10 @@ updates:
 | 4 仕様設計 | `docs/04_SPEC/SPEC_01_*.md` | `[add] 仕様設計書を作成` |
 | 5 規約整備 | `.claude/rules/*.md`（コーディング規約等） | `[add] コーディング規約を整備` |
 | 6 開発計画 | `docs/03_PLAN/PLAN_02_開発ステップ.md` | `[add] 開発ステップを策定` |
-| 7 実装開始 | `CLAUDE.md`（最終更新），`docs/PROGRESS.md` | `[update] CLAUDE.md を立ち上げ完了状態に更新` |
+| 7 実装開始 | `CLAUDE.md`（最終更新） | `[update] CLAUDE.md を立ち上げ完了状態に更新` |
 
 - フェーズ 3 は構築を実行し，その結果を手順書に反映してからレビューを受けるため，通常は 1 コミットでよい．ユーザーが分けたい場合は分けてよい（例: `[add] 環境構築手順と設定ファイルを整備` → `[update] 実際の構築結果を環境構築手順に反映`）
-- 進捗（`CLAUDE.md` の進捗欄・`docs/PROGRESS.md`）を更新した場合は，そのフェーズのコミットに含めるよう案内する
+- 立ち上げの進み具合はファイルに書かない．どのフェーズまで終わったかは，このブランチのコミット（`git log --oneline main..chore/project-setup`）と上表の成果物の有無から判断する（`SKILL.md`「前提確認」）
 - 承認を得た成果物がまだ無いフェーズ（対話だけで終わった）ではコミットを案内しない（空コミットを作らない）
 
 ### 取り込み (Merging into main)
