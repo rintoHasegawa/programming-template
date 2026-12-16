@@ -11,7 +11,7 @@ Git の規約は `.claude/rules/git-conventions.md`（push・PR・マージ手�
 - 全員が Claude Code で開発し，実装はエージェントが行う（チーム規模はプロジェクトによる）．
 - 原則として並行作業を行わず，1 人ずつ直列で開発する．急ぎではないため，スループットより単純さと `main` の整合性を優先する．これは禁止ではなく既定のスタンスであり，状況に応じた判断は妨げない（詳細は「作業の直列化」）．
 - 人間の本質的な役割は「AI にできない判断と確認」（GUIDE_02 と同じ）．加えて「共有設定の番人」を担う．
-- 進捗・タスクは GitHub Issues と git 履歴で追う．`CLAUDE.md` には進捗を書かない（この点は solo 既定の進捗記録ルール `.claude/rules/progress-log.md` を**上書き**する）．
+- 進捗・タスクは GitHub Issues と git 履歴で追う．`CLAUDE.md` には進捗を書かない．作業の記録先の振り分け（PR の本文・関係するドキュメント・Issue）は solo と共通で，GUIDE_02「作業記録の残し方」に従う．
 - `main` は常に動作可能な状態を保つ（`.claude/rules/git-conventions.md`）．壊れたら他の作業より優先して直す．
 
 ## タスク管理 (Task Management)
@@ -117,7 +117,7 @@ CI が未構築の間は「CI 緑」を以下で代替する．CI 構築後は�
 `CLAUDE.md` と `.claude/`（agents・skills・rules・hooks・settings.json・template-overrides.md）は全員の Claude の挙動を決める共有インフラである．
 
 - **git 追跡を継続する**．untrack や `.gitignore` 化はしない（履歴の保全と挙動の統一のため）．
-- **進捗は `CLAUDE.md` に書かない**．進捗は Issues と git 履歴で追う（「タスク管理」参照）．
+- **進捗は `CLAUDE.md` に書かない**．進捗は Issues と git 履歴で追う（「タスク管理」・GUIDE_02「作業記録の残し方」参照）．
 - **変更は「チームルール変更」カテゴリ**として扱う．
   - 機能 PR に混ぜない．専用 PR とする（ブランチは `chore/` または `docs/`）．
   - 他メンバー 1 名の Approve を必須とする．

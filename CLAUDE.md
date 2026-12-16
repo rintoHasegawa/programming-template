@@ -2,11 +2,6 @@
 
 <!-- プロジェクトの概要を 1〜2 行で記述する -->
 
-## 開発進捗
-
-最新: GUIDE_01 に従いプロジェクト立ち上げ中
-※ 本欄は**最新ステップ 1 行のみ上書き更新**．詳細な進捗履歴（動機・設計判断・失敗パターン）は [docs/PROGRESS.md](docs/PROGRESS.md) に追記する．運用ルールは `.claude/rules/progress-log.md` を参照（該当ファイル編集時に自動ロードされる）．
-
 ## 必須ルール（コード実装時）
 
 <!-- プロジェクト固有の必須ルールの要点があればここに追記する．コーディング規約等の本体は規約整備フェーズで .claude/rules/ に path-scoped rule として作成する（GUIDE_01 参照） -->
@@ -14,6 +9,7 @@
 ### Git 運用
 
 - ブランチ名・コミットメッセージの書式は `.claude/rules/git-conventions.md` に従う（常時ロードされる）
+- 直近の流れは `git log` と `gh pr list --state merged` で見る（進捗をファイルに書かない．動機・設計判断・教訓・次にやることの記録先は GUIDE_02「作業記録の残し方」）
 - コミットは `/commit` を使用する（push・PR 作成は `/commit push`，マージ・プルまで行う場合は `/commit merge`）
 - **`/commit` はユーザーが明示的に指示した時のみ実行する．Claude が自発的に `/commit` や `git commit` を呼んではならない**（`/commit` 自発実行禁止）（`/implement` 完了後も，案内するだけで自分ではコミットしない．`/commit` skill は `disable-model-invocation` によりユーザー起動限定として強制されている）
   - **例外**: 以下（無人運転ループ）はユーザー承認済みの例外として専用ブランチに自律コミットする．いずれも push・PR・マージ・`main` への操作はしない（取り込みは人間が `/commit push` 等で行う）
@@ -48,7 +44,7 @@
 以下は実装完了後にユーザーへ報告し，確認・実施を依頼すること．
 
 - 外部サービスの設定（コンソール操作，セキュリティルール変更等）
-  - 例外: `gh` CLI で操作できる GitHub リポジトリ設定（Dependabot alerts / security updates の有効化）は Claude が `gh api` で行う（手順は `.claude/skills/setup/reference.md`，背景は GUIDE_01「環境構築」）
+  - 例外: `gh` CLI で操作できる GitHub リポジトリ設定（Dependabot alerts / security updates の有効化，マージコミットのメッセージに PR のタイトルと本文を使う設定）は Claude が `gh api` で行う（手順は `.claude/skills/setup/reference.md`，背景は GUIDE_01「環境構築」）
 - リポジトリ外のファイルの削除・上書き（既存ファイルの移動を含む）
   - フックが検出できない書き方であっても Claude は自分で実行しない（変数・スクリプトファイル・`python -c` 等による迂回も禁止）．必要な操作であれば，実行するコマンドをそのまま提示し，ユーザーにプロンプトで `! <コマンド>` として実行するよう依頼する
   - 例外: 今のプロジェクトの Claude メモのフォルダ（`~/.claude/projects/<プロジェクト>/memory/`）の配下は Claude が修正・削除してよい．他のプロジェクトのメモ，`memory` フォルダ自体，会話の記録，`~/.claude` のその他のファイル（`settings.json` 等）は対象外

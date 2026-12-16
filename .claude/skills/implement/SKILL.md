@@ -226,23 +226,28 @@ Refactorer の出力（リファクタリングサマリー）を記録し，確
 
 ## Phase 4: ドキュメント更新 (Documentation)
 
-実装内容を以下のチェック観点で確認し，`docs/`, `CLAUDE.md`, `docs/PROGRESS.md` を必要に応じて更新する:
+実装内容を以下のチェック観点で確認し，`docs/` を必要に応じて更新する．作業の記録は内容ごとに記録先を振り分ける（GUIDE_02「作業記録の残し方」が正本）．進捗をまとめて書くファイルは無いので，`CLAUDE.md` に進捗を書かない:
 
 - API・データ構造の変更 → `docs/04_SPEC/` の該当仕様を更新
 - 環境・依存関係の変更 → `docs/02_ENV/` を更新
 - 起動・テスト・lint 等の開発コマンドの追加・変更 → `docs/02_ENV/ENV_04_開発コマンド.md` を更新（無ければ作成し，CLAUDE.md のドキュメント一覧にリンクを追記する）
-- 開発ステップの進捗 → `docs/03_PLAN/` や進捗記録（`CLAUDE.md` の進捗欄＋ `docs/PROGRESS.md`）を更新（書式は進捗記録ルール `.claude/rules/progress-log.md` に従う．CLAUDE.md は最新 1 行に上書き，`docs/PROGRESS.md` に詳細を末尾追記．`git log` で取れる詳細は書かない）
+- 計画そのものの変更（ステップの追加・順序の入れ替え等） → `docs/03_PLAN/` を更新
 - 規約・運用ルールの変更 → `docs/01_GUIDE/` を更新
+- 後々まで効く教訓（ハマった制約・ライブラリの癖・採らなかった方式とその理由等，次に同じ箇所を触る人が知るべきこと） → 関係する仕様・環境のドキュメント（`docs/04_SPEC/`・`docs/05_TECH/`・`docs/02_ENV/` 等）に注記として追記
+- 後段・次にやること（今回やらなかったこと・見つけた別の課題） → Issue にする．ここでは起票せず，`next` 欄に書いてユーザーに `/task-create` を案内する
+- 動機・設計判断・失敗パターン → ドキュメントには書かず，`/commit` が PR 本文に書けるよう `commit-context.md` の各欄に書く
 - 該当なし（軽微なバグ修正，リファクタリングのみ等）→ 更新をスキップしてよい
 
-Phase 4 の結果を `.claude/commit-context.md` に書き出す:
+Phase 4 の結果を `.claude/commit-context.md` に書き出す（PR 本文用の欄は，書くことが無ければ「なし」とする．無理に伸ばさない．関数名・テスト件数等の diff を見れば分かることは書かない）:
 
 ```markdown
 # commit-context
 - docs_updated: true/false
-- claude_md_updated: true/false
-- progress_md_updated: true/false
-- note: （更新不要の理由や更新内容の要約）
+- note: （ドキュメントの更新内容の要約，または更新不要の理由）
+- motivation: （なぜこの変更をしたか）
+- decisions: （設計判断と，採らなかった案とその理由）
+- pitfalls: （失敗パターン・試して駄目だったこと）
+- next: （後段・次にやること．Issue 化を案内するもの）
 ```
 
 ドキュメントを更新した場合のみ，ユーザーに提示する:
@@ -260,3 +265,9 @@ Phase 4 の結果を `.claude/commit-context.md` に書き出す:
 ## 完了処理 (Finalization)
 
 「全フェーズが完了しました．`/commit` でコミットしてください．」
+
+`commit-context.md` の `next` 欄に項目がある場合は，続けて次を伝える（Issue の起票はユーザーが判断する）:
+
+「次にやることとして以下を挙げました．残しておく場合は `/task-create` で Issue にしてください．
+
+- {next 欄の項目}」
