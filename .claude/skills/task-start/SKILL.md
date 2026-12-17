@@ -71,7 +71,7 @@ A・B（および C で合意した後）は，Skill ツールで `implement` sk
 - Issue の本文（コメントに仕様の追記・進捗メモがあればその要点も）
 - B の質問への回答・C で合意した内容・判定時に採用した前提（「確定事項」として明記する）
 
-以降は `implement` skill の手順（Phase 1 後の人間による動作確認等）に従う．`/implement` の完了後もコミットは行わず，`/commit` を案内するだけにする（CLAUDE.md「Git 運用」）．
+以降は `implement` skill の手順（Phase 1 後の人間の確認ゲート等）に従う．`/implement` の完了後もコミットは行わず，`/commit` を案内するだけにする（CLAUDE.md「Git 運用」）．
 
 ## 注意事項 (Notes)
 
