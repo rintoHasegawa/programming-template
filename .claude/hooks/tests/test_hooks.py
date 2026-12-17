@@ -5728,5 +5728,253 @@ class TestRestrictCombinedInlineFlags(RestrictSandboxMixin, unittest.TestCase):
                 self.assertIsNone(self.decision(allow))
 
 
+class TestRestrictCommandSubstitution(RestrictSandboxMixin, unittest.TestCase):
+    """Issue #100: ダブルクォート内・クォート無し区切りのヒアドキュメント本文・PowerShell の展開可能文字列の
+    コマンド置換も解析すること．誤 DENY を増やさないこと（日常の commit／PR 本文は ALLOW のまま）が第一.
+    """
+
+    HEREDOC_DELIMITERS = ("'EOF'", '"EOF"', "\\EOF")
+
+    def target(self) -> str:
+        return _fwd(os.path.join(self.out, "other"))
+
+    def message_body(self) -> str:
+        """commit／PR 本文に現れうる，釣り合わない括弧・クォート・バッククォート・危険な文字列を含む本文."""
+        d = self.target()
+        return ('[fix] "quoted" と ) と ( と `code` と rm -rf / と it\'s を含む\n'
+                "\n"
+                f"- `rm -rf {d}` のような Markdown のコードを説明する\n"
+                f"- \"x\" > {_fwd(self.existing)} と $(echo) と \\ と `` ` ``\n"
+                "- case a) ;; esac (unbalanced\n"
+                "- 末尾の ) だけの行\n"
+                ")\n")
+
+    # --- 1. 必ず ALLOW であるべき日常コマンド ---
+
+    def test_git_commit_heredoc_message_allowed(self):
+        body = self.message_body()
+        for delim in self.HEREDOC_DELIMITERS:
+            cmd = f"git commit -m \"$(cat <<{delim}\n{body}EOF\n)\""
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_git_commit_heredoc_strip_tabs_allowed(self):
+        body = "".join("\t" + line + "\n" for line in self.message_body().splitlines())
+        cmd = f"git commit -m \"$(cat <<-'EOF'\n{body}\tEOF\n)\""
+        self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_gh_pr_create_heredoc_body_allowed(self):
+        body = self.message_body()
+        for delim in self.HEREDOC_DELIMITERS:
+            cmd = (f"gh pr create --title \"[fix] コマンド置換を解析する (#100)\" --body \"$(cat <<{delim}\n"
+                   f"## 概要\n\n{body}\n## テスト\n\n- [ ] `python -B -m unittest`\n\n"
+                   f"\U0001F916 Generated with [Claude Code](https://claude.com/claude-code)\nEOF\n)\"")
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_commit_heredoc_followed_by_other_commands_allowed(self):
+        body = self.message_body()
+        for tail in (" && git push", " && git status --short", "; echo done"):
+            cmd = f"git add -A && git commit -m \"$(cat <<'EOF'\n{body}EOF\n)\"{tail}"
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_harmless_substitutions_in_double_quotes_allowed(self):
+        cases = [
+            'echo "$(git rev-parse HEAD)" > out.txt',
+            'echo "`date`"',
+            'x="$((1<<2))"; echo "$x"',
+            "echo $((1<<2))",
+            'echo "$(( (1 + 2) * 3 ))"',
+            'echo "$(echo "nested ) \\" quote")"',
+            'git commit -m "fix: `foo` を直す"',
+            'echo "$(ls sub)"',
+            'echo "$(rm -rf build)"',
+            "cat <<EOF\n$(date) `whoami` don't ) (\nEOF",
+            "cat <<EOF > notes.txt\nrm -rf /\n$((1<<2))\nEOF",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_non_expanding_contexts_allowed(self):
+        """シングルクォート・クォート付き区切りの本文・エスケープした $( は展開されないので解析しない."""
+        d = self.target()
+        cases = [
+            f"echo '$(rm -rf {d})'",
+            f"echo '`rm -rf {d}`'",
+            f"echo \"\\$(rm -rf {d})\"",
+            f"echo \"\\`rm -rf {d}\\`\"",
+            f"cat <<EOF\n\\$(rm -rf {d})\n\\`rm -rf {d}\\`\nEOF",
+        ]
+        for delim in ("'EOF'", '"EOF"', "\\EOF", "E\\OF", "'E'OF"):
+            for op in ("<<", "<<-"):
+                cases.append(f"cat {op}{delim}\n$(rm -rf {d})\n`rm -rf {d}`\nEOF")
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_unextractable_substitution_falls_back_without_deny(self):
+        """切り出せない置換があっても一律には拒否しない."""
+        cases = [
+            'echo "unclosed $(" ; echo ok',
+            'echo "unclosed `" ; echo ok',
+            'echo "$(case a in a) echo x;; esac)"',
+            'echo "a $(" "b" "$(ls)"',
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_powershell_allowed(self):
+        d = self.target()
+        cases = [
+            'git commit -m "$(Get-Date)"',
+            "$m = @\"\n$(Get-Date) ) don't\n\"@\ngit commit -m $m",
+            f"$m = @'\n$(Remove-Item -Recurse {d})\n'@\ngit commit -m $m",
+            f"Write-Output 'x $(Remove-Item -Recurse {d})'",
+            f"Write-Output \"`$(Remove-Item -Recurse {d})\"",
+            'Write-Output "a ""quoted"" $(Get-Location) b"',
+            'Write-Output "$(Remove-Item -Recurse build)"',
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertAllowed(self.ps(cmd), cmd)
+
+    # --- 3. リポジトリ外の削除・上書きを DENY ---
+
+    def test_double_quoted_substitution_denied(self):
+        d = self.target()
+        ex = _fwd(self.existing)
+        cases = [
+            f'echo "$(rm -rf {d})"',
+            f'echo "`rm -rf {d}`"',
+            f'x="$(rm -rf {d})"',
+            f'echo "a $(rm -rf {d}) b"',
+            f'echo "a `rm -rf {d}` b"',
+            f'echo "prefix"$(echo ok)"$(rm -rf {d})"',
+            f'echo "$(echo "x"; rm -rf "{d}")"',
+            f'echo "$(echo x > "{ex}")"',
+            f'git commit -m "fix: `rm -rf {d}` を直す"',
+            f'echo "$((1 + $(rm -rf {d})))"',
+            f'echo "$(( `rm -rf {d}` + 1 ))"',
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_double_quoted_substitution_with_home_denied(self):
+        with self.fake_home():
+            cmd = 'echo "a $(rm -rf ~/source/other) b"'
+            self.assertDenied(self.bash(cmd), cmd)
+
+    def test_unquoted_heredoc_body_substitution_denied(self):
+        d = self.target()
+        cases = [
+            f"cat <<EOF\n$(rm -rf {d})\nEOF",
+            f"cat <<EOF\n`rm -rf {d}`\nEOF",
+            f"cat <<-EOF\n\t$(rm -rf {d})\n\tEOF",
+            f"cat <<EOF > notes.txt\ntext $(rm -rf {d}) text\nEOF",
+            f"cat <<EOF\n${{x:=$(rm -rf {d})}}\nEOF",
+            f"cat <<EOF\n$((1 + $(rm -rf {d})))\nEOF",
+            f"git commit -m \"$(cat <<EOF\nmsg $(rm -rf {d})\nEOF\n)\"",
+            f"git commit -m \"$(cat <<EOF\nmsg `rm -rf {d}`\nEOF\n)\"",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_substitution_after_quoted_heredoc_denied(self):
+        """クォート付き区切りの本文が終わった後の置換は解析する."""
+        d = self.target()
+        for delim in self.HEREDOC_DELIMITERS:
+            cmd = f"git commit -m \"$(cat <<{delim}\nmsg\nEOF\n)\n$(rm -rf {d})\""
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+            cmd = f"git commit -m \"$(cat <<{delim}\nmsg\nEOF\n; rm -rf {d})\""
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_partially_extracted_substitution_denied(self):
+        """切り出せない置換より前に取り出せた置換は解析する（後続のクォート外のコマンドも解析する）."""
+        d = self.target()
+        cases = [
+            f'echo "$(rm -rf {d}) $("',
+            f'echo "unclosed $(" ; rm -rf "{d}"',
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_nested_substitution_denied(self):
+        d = self.target()
+        cases = [
+            f'echo "$(echo "$(rm -rf {d})")"',
+            f'echo "$(echo "$(echo "$(rm -rf {d})")")"',
+            f'echo "$(echo "`rm -rf {d}`")"',
+            f'echo "`echo \\"$(rm -rf {d})\\"`"',
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_nesting_beyond_limit_not_analyzed(self):
+        """限界: コマンド置換の入れ子は 3 段まで．それより内側は解析しない（docstring・GUIDE の記載どおり）."""
+        d = self.target()
+        cmd = f'echo "$(echo "$(echo "$(echo "$(rm -rf {d})")")")"'
+        self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_deep_nesting_does_not_raise(self):
+        """入れ子が切り出しの上限を超えても例外にならない（拒否もしない）."""
+        cmd = "echo " + '"$(echo ' * 200 + "x" + ')"' * 200
+        self.assertAllowed(self.bash(cmd), cmd[:40])
+        cmd = "echo " + '"$(echo ' * 200
+        self.assertAllowed(self.bash(cmd), cmd[:40])
+
+    def test_substitution_uses_outer_cwd(self):
+        """置換の中は置換の外の cwd で解決し，置換の中の cd は外に影響しない."""
+        out = _fwd(self.out)
+        self.assertDenied(self.bash(f'cd "{out}" && echo "$(rm -rf other)"'))
+        self.assertAllowed(self.bash(f'echo "$(cd "{out}")" && rm -rf other'))
+        self.assertAllowed(self.bash(f'echo "$(cd "{out}" && pwd)"; rm -rf build'))
+        self.assertDenied(self.bash(f'echo "$(cd "{out}" && rm -rf other)"'))
+        self.assertDenied(self.bash('echo "$(cd .. && rm -rf outside/other)"', cwd=self.repo))
+
+    def test_powershell_substitution_denied(self):
+        d = self.target()
+        ex = _fwd(self.existing)
+        cases = [
+            f'Write-Output "$(Remove-Item -Recurse {d})"',
+            f'$x = "$(Remove-Item -Recurse {d})"',
+            f'Write-Output "a $(Write-Output "q"; Remove-Item -Recurse {d}) b"',
+            f"$m = @\"\n$(Remove-Item -Recurse {d})\n\"@",
+            f"$m = @\"\ntext\n$(Remove-Item -Recurse {d})\n\"@\ngit commit -m $m",
+            f'Write-Output "$(Set-Content -Path {ex} -Value x)"',
+            f'git commit -m "$(Write-Output "$(Remove-Item -Recurse {d})")"',
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertDenied(self.ps(cmd), cmd)
+
+    def test_via_main(self):
+        env = dict(os.environ, CLAUDE_PROJECT_DIR=self.repo)
+        d = self.target()
+        body = self.message_body()
+        cases = [
+            ("Bash", f'echo "$(rm -rf {d})"', "deny"),
+            ("Monitor", f'echo "$(rm -rf {d})"', "deny"),
+            ("Bash", f"cat <<EOF\n`rm -rf {d}`\nEOF", "deny"),
+            ("PowerShell", f'Write-Output "$(Remove-Item -Recurse {d})"', "deny"),
+            ("Bash", f"git commit -m \"$(cat <<'EOF'\n{body}EOF\n)\"", None),
+            ("Monitor", f"git commit -m \"$(cat <<'EOF'\n{body}EOF\n)\"", None),
+            ("PowerShell", f"$m = @'\n$(Remove-Item -Recurse {d})\n'@", None),
+        ]
+        for tool, cmd, expected in cases:
+            with self.subTest(tool=tool, cmd=cmd):
+                result = self.run_main({"tool_name": tool, "cwd": self.repo, "tool_input": {"command": cmd}}, env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.decision(result), expected)
+
+
 if __name__ == "__main__":
     unittest.main()

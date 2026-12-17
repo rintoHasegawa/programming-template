@@ -24,6 +24,11 @@
   含む場合と，既知の上書き呼び出し（open(..., 'w') 等）の対象が既存ファイルの場合に拒否する．
   短いオプションの結合・値の直結（bash -lc・sh -ec・python -Ic・python -c"..."・node -pe・perl -we 等）も
   コードとして解析する．ヒアドキュメントの区切り語は Bash と同じ規則で読む（<<\\EOF・<<E"OF"・<<'E'OF 等）
+- コマンド置換: クォート無しに加え，Bash のダブルクォート内の $(...)・`...`・$((...)) の中の置換，
+  クォート無し区切り（<<EOF）のヒアドキュメント本文中の $(...)・`...`，PowerShell の "..."・@"..."@ 内の
+  $(...) の中身も同じ判定にかける（シングルクォート・クォート付き区切り（<<'EOF' 等）の本文・@'...'@ は
+  展開されないので解析しない）．置換の中のヒアドキュメントも認識するので，
+  git commit -m "$(cat <<'EOF' ... EOF)" の本文にある " ) ` rm 等の文字はコマンドとして読まない
 - 禁止リスト（deny_read）に該当するパスは，どの操作でも拒否する（許可ゾーン・allow_write より優先）
 - 入力の読み取りや判定で想定外の例外が起きたら拒否する（壊れた入力を含む．対象がリポジトリ外かは問わない）
 - Bash / PowerShell / Monitor のコマンドに NUL 文字があれば拒否する（コマンドの種類・対象を問わない）
@@ -94,6 +99,13 @@
   ものも含む）が同時に現れると，削除対象でなくても拒否することがある．
   cmd.exe の引数のうち /opt のように / の後に要素が 1 つだけのパスは，スイッチ
   （/mir 等）と区別できないためスイッチとして読み飛ばす．
+  ダブルクォート内のコマンド置換は，閉じ括弧・閉じクォートが見つからない（case の パターン) のような
+  対にならない括弧を含む等），入れ子が深すぎる場合は切り出せない．その場合も拒否はせず，それまでに
+  切り出せた置換だけを解析し，そのダブルクォートとそれ以降のダブルクォートは従来どおり次の " で閉じるものとして読む
+  （中のコマンド置換は解析しない）．コマンド置換・インライン実行（bash -c 等）の入れ子は合わせて 3 段まで
+  しか解析しない（それより内側の中身は検出できない）．
+  $((...)) は算術式として中の置換だけを解析する（Bash が算術式として読めずにコマンド置換として扱う
+  $((cmd) ) のような書き方は解析しない）．
   ユーザーが `!` で実行したコマンドには本フックはかからない．確実性が必要な場合は
   OS のフォルダ権限，settings.json の permissions.deny，Bash / PowerShell の実行前に
   確認を挟む権限モード，バックアップを併用すること（docs/01_GUIDE/GUIDE_01 の環境構築）．
@@ -977,6 +989,8 @@ def load_allow_write(repo_root: str) -> list:
 #   "redir"  : リダイレクト演算子（> >> < << <<< 等）
 #   "heredoc": ヒアドキュメントの本文（直前の redir "<<" の後の word が区切り語）．
 #              付随情報は区切り語にクォート・バックスラッシュがあったか（True なら本文は展開されない）
+#   "subst"  : ダブルクォート内のコマンド置換・部分式の中身（直前の word に含まれていたもの．
+#              クォート無しの $( ) は open / close，Bash のクォート無しの ` は sep として出す）
 def read_heredoc_delimiter(command: str, i: int) -> tuple | None:
     """`<<` / `<<-` の直後（位置 i）からヒアドキュメントの区切り語を Bash と同じ規則で読む.
 
@@ -1028,19 +1042,258 @@ def read_heredoc_delimiter(command: str, i: int) -> tuple | None:
     return "".join(buf), quoted, min(i, n)
 
 
+# コマンド置換の入れ子をたどる深さの上限．超えたら切り出せないものとして扱う（深い入れ子で再帰が尽きないようにする．
+# 中身の再帰解析は analyze_bash / analyze_powershell の depth 上限で別に打ち切る）
+MAX_SUBSTITUTION_NESTING = 64
+
+
+def find_closing_backtick(text: str, i: int) -> int | None:
+    """Bash の旧形式のコマンド置換 `...` の閉じバッククォートの位置を返す（i は開きの直後．無ければ None）.
+
+    Bash と同じく，バックスラッシュでエスケープされていない最初のバッククォートで閉じる．
+    """
+    n = len(text)
+    j = i
+    while j < n:
+        if text[j] == "\\":
+            j += 2
+            continue
+        if text[j] == "`":
+            return j
+        j += 1
+    return None
+
+
+def unescape_backtick_body(body: str, in_double_quote: bool) -> str:
+    """`...` の中身から Bash がコマンドとして読む前に外すバックスラッシュ（\\$ \\` \\\\，ダブルクォート内では \\" も）を外す."""
+    escapable = '$`\\"' if in_double_quote else '$`\\'
+    out: list = []
+    j = 0
+    n = len(body)
+    while j < n:
+        if body[j] == "\\" and j + 1 < n and body[j + 1] in escapable:
+            out.append(body[j + 1])
+            j += 2
+            continue
+        out.append(body[j])
+        j += 1
+    return "".join(out)
+
+
+def scan_expandable(text: str, i: int, dialect: str, quote: str | None) -> tuple:
+    """展開可能な文字列を位置 i から読み，コマンド置換・部分式の中身を取り出す.
+
+    対象は Bash のダブルクォートとクォート無し区切りのヒアドキュメント本文，PowerShell の "..." と @"..."@ の中身．
+    quote が '"' なら閉じクォートまで，None なら末尾まで読む（ヒアドキュメント本文・ヒア文字列の中身）．
+    Bash は $(...)・$((...)) の中の置換・`...`，PowerShell は $(...) を取り出す．
+    (クォート除去後の文字列, 取り出した中身のリスト, 閉じクォートの位置（末尾まで読んだら len(text)）, 切り出せたか) を返す．
+    閉じない置換・クォートがある，入れ子が深すぎる場合は，それまでに取り出した中身を返して切り出せたかを False にする．
+    クォート除去後の文字列では，置換・部分式は元の文字列のまま残す．
+    """
+    return _scan_expandable(text, i, dialect, quote, 0)
+
+
+def _scan_expandable(text: str, i: int, dialect: str, quote: str | None, nest: int) -> tuple:
+    n = len(text)
+    literal: list = []
+    bodies: list = []
+    if dialect == "powershell":
+        escape, escapable = "`", None  # バッククォートは次の 1 文字を常にエスケープする
+    else:
+        # ダブルクォート内は \" も外す．ヒアドキュメント本文のクォートはただの文字
+        escape, escapable = "\\", ('"\\$`\n' if quote else '\\$`\n')
+    j = i
+    while j < n:
+        c = text[j]
+        if quote is not None and c == quote:
+            if dialect == "powershell" and text[j + 1:j + 2] == quote:
+                literal.append(quote)
+                j += 2
+                continue
+            return "".join(literal), bodies, j, True
+        if c == escape and j + 1 < n and (escapable is None or text[j + 1] in escapable):
+            literal.append(text[j + 1])
+            j += 2
+            continue
+        if c == "$" and text[j + 1:j + 2] == "(":
+            end = _scan_code(text, j + 2, dialect, nest + 1)
+            if end is None:
+                return "".join(literal), bodies, n, False
+            body = text[j + 2:end]
+            if dialect == "bash" and body.startswith("("):
+                # $((...)) は算術式．式そのものはコマンドではないので，中の置換だけを取り出す
+                _, inner, _, ok = _scan_expandable(body, 0, dialect, None, nest + 1)
+                bodies += inner
+                if not ok:
+                    return "".join(literal), bodies, n, False
+            else:
+                bodies.append(body)
+            literal.append(text[j:end + 1])
+            j = end + 1
+            continue
+        if c == "`" and dialect == "bash":
+            end = find_closing_backtick(text, j + 1)
+            if end is None:
+                return "".join(literal), bodies, n, False
+            bodies.append(unescape_backtick_body(text[j + 1:end], quote is not None))
+            literal.append(text[j:end + 1])
+            j = end + 1
+            continue
+        literal.append(c)
+        j += 1
+    return "".join(literal), bodies, n, quote is None
+
+
+def _scan_code(text: str, i: int, dialect: str, nest: int) -> int | None:
+    """コマンド置換・部分式 $( の直後（位置 i）からコードを読み，対応する ) の位置を返す（無ければ None）.
+
+    クォート・エスケープ・入れ子の置換・コメント・ヒアドキュメント（Bash．本文は読み飛ばす）・
+    ヒア文字列（PowerShell）の中の括弧は数えない．Bash の $((...)) の中（i の文字が "("）は
+    算術式としてコメント・ヒアドキュメントを認識しない．case の パターン) のような対にならない ) は扱わない．
+    """
+    if nest > MAX_SUBSTITUTION_NESTING:
+        return None
+    n = len(text)
+    bash = dialect == "bash"
+    arith = bash and text[i:i + 1] == "("
+    word_breaks = " \t\r\n;&|()" if bash else " \t\r\n;&|(){},"
+    depth = 0
+    pending: list = []  # 本文の読み飛ばしを待つヒアドキュメント [区切り語, タブ除去するか]
+    at_word_start = True
+    j = i
+    while j < n:
+        c = text[j]
+        word_start = at_word_start
+        at_word_start = c in word_breaks
+        if c == "(":
+            depth += 1
+            j += 1
+            continue
+        if c == ")":
+            if depth == 0:
+                return j
+            depth -= 1
+            j += 1
+            continue
+        if c == "$" and text[j + 1:j + 2] == "(":
+            end = _scan_code(text, j + 2, dialect, nest + 1)
+            if end is None:
+                return None
+            j = end + 1
+            continue
+        if c == '"':
+            _, _, end, ok = _scan_expandable(text, j + 1, dialect, '"', nest + 1)
+            if not ok:
+                return None
+            j = end + 1
+            continue
+        if bash:
+            if c == "\\":
+                j += 2
+                continue
+            if c == "'":
+                end = text.find("'", j + 1)
+                if end == -1:
+                    return None
+                j = end + 1
+                continue
+            if c == "$" and text[j + 1:j + 2] == "'":
+                # $'...'（ANSI-C クォート）はバックスラッシュでエスケープした ' を含みうる
+                k = j + 2
+                while k < n and text[k] != "'":
+                    k += 2 if text[k] == "\\" else 1
+                if k >= n:
+                    return None
+                j = k + 1
+                continue
+            if c == "`":
+                end = find_closing_backtick(text, j + 1)
+                if end is None:
+                    return None
+                j = end + 1
+                continue
+            if not arith and c == "#" and word_start:
+                end = text.find("\n", j)
+                j = n if end == -1 else end
+                continue
+            if not arith and text.startswith("<<", j) and not text.startswith("<<<", j):
+                strip_tabs = text.startswith("<<-", j)
+                j += 3 if strip_tabs else 2
+                delimiter = read_heredoc_delimiter(text, j)
+                if delimiter is not None:
+                    delim, _, j = delimiter
+                    pending.append((delim, strip_tabs))
+                continue
+            if c == "\n" and pending:
+                j += 1
+                for delim, strip_tabs in pending:
+                    while True:
+                        if j >= n:
+                            return None
+                        end = text.find("\n", j)
+                        line = text[j:] if end == -1 else text[j:end]
+                        j = n if end == -1 else end + 1
+                        check = line.lstrip("\t") if strip_tabs else line
+                        if check.rstrip("\r") == delim:
+                            break
+                pending = []
+                at_word_start = True
+                continue
+        else:
+            if c == "`":
+                j += 2
+                continue
+            if c == "'":
+                k = j + 1
+                while True:
+                    k = text.find("'", k)
+                    if k == -1:
+                        return None
+                    if text[k + 1:k + 2] == "'":
+                        k += 2
+                        continue
+                    break
+                j = k + 1
+                continue
+            if c == "@" and word_start and text[j + 1:j + 2] in ("'", '"'):
+                end = text.find("\n" + text[j + 1] + "@", j + 2)
+                if end == -1:
+                    return None
+                j = end + 3
+                continue
+            if c == "<" and text[j + 1:j + 2] == "#":
+                end = text.find("#>", j + 2)
+                if end == -1:
+                    return None
+                j = end + 2
+                continue
+            if c == "#" and word_start:
+                end = text.find("\n", j)
+                j = n if end == -1 else end
+                continue
+        j += 1
+    return None
+
+
 def tokenize_bash(command: str) -> list:
     tokens: list = []
     buf: list = []
     in_word = False
     pending_heredocs: list = []  # [区切り語, タブ除去するか, 本文を格納するトークン]
+    substitutions: list = []  # 今の単語のダブルクォート内から取り出したコマンド置換の中身
+    # 切り出せないダブルクォートが 1 つでもあれば，以降は従来どおり次の " で閉じる（切り出し直しで遅くならないように．
+    # 閉じない置換は Bash でも構文エラーになるので，以降のコマンドは実行されない）
+    scan_substitutions = True
     i = 0
     n = len(command)
 
     def flush() -> None:
-        nonlocal in_word, buf
+        nonlocal in_word, buf, substitutions
         if in_word:
             tokens.append(["word", "".join(buf), None])
+        tokens.extend(["subst", body, None] for body in substitutions)
         buf = []
+        substitutions = []
         in_word = False
 
     while i < n:
@@ -1053,6 +1306,15 @@ def tokenize_bash(command: str) -> list:
             i = end + 1
             continue
         if c == '"':
+            if scan_substitutions:
+                literal, bodies, end, ok = scan_expandable(command, i + 1, "bash", '"')
+                substitutions += bodies  # 切り出せなくても，それまでに取り出せた置換は解析する
+                if ok:
+                    buf.append(literal)
+                    in_word = True
+                    i = end + 1
+                    continue
+                scan_substitutions = False
             j = i + 1
             while j < n and command[j] != '"':
                 if command[j] == "\\" and j + 1 < n and command[j + 1] in '"\\$`\n':
@@ -1156,14 +1418,18 @@ def tokenize_powershell(command: str) -> list:
     tokens: list = []
     buf: list = []
     in_word = False
+    substitutions: list = []  # 今の単語の "..." 内から取り出した部分式の中身
+    scan_substitutions = True  # tokenize_bash と同じく，切り出せない "..." の後は従来どおり読む
     i = 0
     n = len(command)
 
     def flush() -> None:
-        nonlocal in_word, buf
+        nonlocal in_word, buf, substitutions
         if in_word:
             tokens.append(["word", "".join(buf), None])
+        tokens.extend(["subst", body, None] for body in substitutions)
         buf = []
+        substitutions = []
         in_word = False
 
     while i < n:
@@ -1173,7 +1439,11 @@ def tokenize_powershell(command: str) -> list:
             quote = command[i + 1]
             end = command.find("\n" + quote + "@", i + 2)
             end = n if end == -1 else end
-            tokens.append(["word", command[i + 2:end].lstrip("\r\n"), None])
+            content = command[i + 2:end].lstrip("\r\n")
+            tokens.append(["word", content, None])
+            if quote == '"':
+                # @"..."@ は展開されるので，中の部分式を取り出す（@'...'@ は展開されない）
+                tokens.extend(["subst", body, None] for body in scan_expandable(content, 0, "powershell", None)[1])
             i = end + 3
             continue
         if c == "'":
@@ -1191,6 +1461,15 @@ def tokenize_powershell(command: str) -> list:
             i = j + 1
             continue
         if c == '"':
+            if scan_substitutions:
+                literal, bodies, end, ok = scan_expandable(command, i + 1, "powershell", '"')
+                substitutions += bodies
+                if ok:
+                    buf.append(literal)
+                    in_word = True
+                    i = end + 1
+                    continue
+                scan_substitutions = False
             j = i + 1
             while j < n:
                 if command[j] == "`" and j + 1 < n:
@@ -1698,6 +1977,14 @@ def analyze_bash(command: str, cwd: str | None, findings: Findings, depth: int =
             if kind == "heredoc":
                 if text:
                     heredoc_bodies.append(text)
+                    if not segment[idx][2]:
+                        # クォート無し区切りの本文は展開されるので，中のコマンド置換を解析する
+                        for body in scan_expandable(text, 0, "bash", None)[1]:
+                            analyze_bash(body, cwd, findings, depth + 1)
+                idx += 1
+                continue
+            if kind == "subst":
+                analyze_bash(text, cwd, findings, depth + 1)
                 idx += 1
                 continue
             words.append(text)
@@ -2003,6 +2290,10 @@ def analyze_powershell(command: str, cwd: str | None, findings: Findings, depth:
                 else:
                     op_kind = CREATE if text == ">>" else OVERWRITE
                     findings.writes += path_entries(text, target, cwd, "powershell", op_kind)
+                continue
+            if kind == "subst":
+                analyze_powershell(text, cwd, findings, depth + 1)
+                idx += 1
                 continue
             words.append(text)
             idx += 1
