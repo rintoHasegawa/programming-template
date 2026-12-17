@@ -7,7 +7,7 @@
 プロジェクトごとに禁止リストで指定する）．
 
 判定の概要（対象がリポジトリ外の場合．許可ゾーンは常に許可）:
-- 読み取り（Read / Glob / Grep，Bash / PowerShell の読み取り）: 許可する
+- 読み取り（Read / Glob / Grep，Bash / PowerShell / Monitor の読み取り）: 許可する
 - 新規作成・ダウンロード・mkdir・touch・追記（>>・Add-Content 等）・chmod 等: 許可する
 - 削除（rm・Remove-Item・Clear-Content・truncate・find -delete 等）と移動元
   （mv・Move-Item・Rename-Item）: 拒否する
@@ -17,12 +17,15 @@
 - Edit / MultiEdit / NotebookEdit: 既存ファイルの書き換えなので拒否する
   （MultiEdit は旧版の Claude Code のツール．現行の公式ツール一覧には無いが，古い版で使われたときに
   リポジトリ外の既存ファイルを書き換えられる穴にならないよう，settings.json の matcher とあわせて残している）
+- Monitor（コマンドをバックグラウンドで走らせるツール）のコマンド: Bash と同じ判定にかける
+  （Bash と同じ権限ルールが効き，Windows でも Git Bash で実行されるため．command を持たない
+  WebSocket の監視（ws）はファイルを操作しないので判定の対象が無く，許可する）
 - インライン実行（python -c 等）: 削除系の呼び出しがありリポジトリ外のパスを
   含む場合と，既知の上書き呼び出し（open(..., 'w') 等）の対象が既存ファイルの場合に拒否する
 - 禁止リスト（deny_read）に該当するパスは，どの操作でも拒否する（許可ゾーン・allow_write より優先）
 - 入力の読み取りや判定で想定外の例外が起きたら拒否する（壊れた入力を含む．対象がリポジトリ外かは問わない）
-- Bash / PowerShell のコマンドに NUL 文字があれば拒否する（コマンドの種類・対象を問わない）
-- Bash / PowerShell のコマンドと Write / Edit / MultiEdit / NotebookEdit の書き込み先のパスが，
+- Bash / PowerShell / Monitor のコマンドに NUL 文字があれば拒否する（コマンドの種類・対象を問わない）
+- Bash / PowerShell / Monitor のコマンドと Write / Edit / MultiEdit / NotebookEdit の書き込み先のパスが，
   項目はあるのに文字列でなければ拒否する（対象がリポジトリ外かは問わない）
 
 リポジトリの基準は CLAUDE_PROJECT_DIR（無ければフック入力の cwd）．相対パスは
@@ -130,6 +133,10 @@ INVALID_VALUE_TYPE_DENY_REASON = (
     "別の書き方（変数・スクリプトファイル・インライン実行等）で迂回しないでください．"
     "入力を見直し，解決しなければユーザーに報告してください"
 )
+# コマンド（tool_input の command）を解析して判定するツール．Monitor はコマンドをバックグラウンドで走らせるツールで，
+# Bash と同じ権限ルールが効き，Windows でも Git Bash で実行されるので Bash と同じ解析にかける
+# （WebSocket の監視（ws）は command を持たず，ファイルを操作しないので判定の対象が無い）
+SHELL_TOOLS = ("Bash", "PowerShell", "Monitor")
 # 書き込みとして判定するファイル操作ツールと，そのパスの項目
 WRITE_TOOL_PATH_KEYS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
 
@@ -2117,7 +2124,7 @@ def has_invalid_value_type(tool_name: str, tool_input: dict) -> bool:
     0・[]・None も文字列ではないので該当する（項目が無い場合と空文字列は該当しない）．
     読み取り系などの他のツールは対象にしない．
     """
-    key = "command" if tool_name in ("Bash", "PowerShell") else WRITE_TOOL_PATH_KEYS.get(tool_name)
+    key = "command" if tool_name in SHELL_TOOLS else WRITE_TOOL_PATH_KEYS.get(tool_name)
     return key is not None and key in tool_input and not isinstance(tool_input[key], str)
 
 
@@ -2134,8 +2141,8 @@ def run_check() -> None:
     if has_invalid_value_type(tool_name, tool_input):
         deny(INVALID_VALUE_TYPE_DENY_REASON)
 
-    if tool_name in ("Bash", "PowerShell"):
-        analyzer = analyze_bash if tool_name == "Bash" else analyze_powershell
+    if tool_name in SHELL_TOOLS:
+        analyzer = analyze_powershell if tool_name == "PowerShell" else analyze_bash  # Monitor は Bash と同じ
         command = tool_input.get("command", "")  # 文字列でない値は has_invalid_value_type で拒否済み
         # 実際の argv に NUL は入らず，シェルが取り除くかどうかで対象が変わる．OS によって例外になったり
         # 一時ディレクトリとして許可されたりするので，解析の前にコマンドの種類を問わず一律に拒否する
