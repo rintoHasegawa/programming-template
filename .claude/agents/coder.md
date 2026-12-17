@@ -11,7 +11,6 @@ tools:
   - Bash(git diff *)
   - Bash(git status *)
   - Bash(git log *)
-  - Bash(git stash *)
   - Bash(git branch *)
   - Bash(npm *)
   - Bash(npx *)
@@ -93,3 +92,4 @@ tools:
 - タスクに無関係なコードの変更・整理
 - `git commit` の実行
 - `git push` の実行
+- `git checkout` の実行（変更の取り消しは呼び出し元が行う．緑にできない等で手を止めるときは，取り消さずにそのまま報告する）
