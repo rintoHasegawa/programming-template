@@ -863,6 +863,110 @@ class TestNotifyProjectName(TempDirMixin, unittest.TestCase):
         repo = self.repo_with_origin("https://example.com/.git")
         self.assertEqual(self.notify.project_name(repo), "local-folder")
 
+    # --- Issue #103 ---
+    # origin の URL 文字列をそのまま解釈する処理なので，Windows 形式のパスでも全 OS で同じ結果になるべき
+    # （git は remote の URL を検証せずに保存・返却する）
+    def test_windows_local_path_origin_uses_last_component(self):
+        """origin が Windows のローカルパスでも，パス全体（OS のユーザー名等）を出さず末尾の名前だけ使う."""
+        cases = [
+            ("C:\\Users\\alice\\repos\\foo", "foo"),
+            ("C:\\Users\\alice\\repos\\foo\\", "foo"),
+            ("C:\\Users\\alice\\repos\\foo.git", "foo"),
+            ("\\\\server\\share\\foo", "foo"),
+            ("C:/Users/alice/repos/foo", "foo"),
+        ]
+        for url, expected in cases:
+            with self.subTest(url=url):
+                shutil.rmtree(os.path.join(self.work, "local-folder"), ignore_errors=True)
+                repo = self.repo_with_origin(url)
+                name = self.notify.project_name(repo)
+                self.assertEqual(name, expected)
+                self.assertNotIn("alice", name)
+
+    def test_non_ascii_origin_does_not_crash(self):
+        """origin に非 ASCII があってもデコードで落ちず名前が取れる（Windows の cp932 ロケールで落ちていた）."""
+        cases = [
+            ("C:/Users/あ/repo", "repo"),
+            ("https://example.com/ユーザー/リポ.git", "リポ"),
+            ("https://example.com/owner/日本語リポジトリ", "日本語リポジトリ"),
+        ]
+        for url, expected in cases:
+            with self.subTest(url=url):
+                shutil.rmtree(os.path.join(self.work, "local-folder"), ignore_errors=True)
+                repo = self.repo_with_origin(url)
+                self.assertEqual(self.notify.project_name(repo), expected)
+
+    def test_none_stdout_falls_back_to_folder(self):
+        """git の標準出力が取れない（None）場合も落ちずにフォルダ名を返す."""
+        repo = self.repo_with_origin(None)
+        fake = subprocess.CompletedProcess(args=[], returncode=0, stdout=None, stderr=None)
+        with mock.patch.object(self.notify.subprocess, "run", return_value=fake):
+            self.assertEqual(self.notify.project_name(repo), "local-folder")
+
+
+# ---------------------------------------------------------------------------
+# notify.main の送信先（Issue #103: NTFY_SERVER が空・不正でも黙って終了する）
+# ---------------------------------------------------------------------------
+# 外部（ntfy.sh 等）へは送らない．既定サーバーの確認は DEFAULT_SERVER をローカルの一時 HTTP サーバーに
+# 差し替え，不正な値はいずれも接続前（URL の解釈段階）で失敗する値だけを使う．
+class TestNotifyServerSetting(TempDirMixin, unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        sys.path.insert(0, HOOKS_DIR)
+        try:
+            import notify  # noqa: WPS433
+        finally:
+            sys.path.pop(0)
+        cls.notify = notify
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.repo = os.path.join(self.work, "server-test")
+        os.makedirs(self.repo)
+        subprocess.run(["git", "init", "-q", self.repo], check=True, capture_output=True)
+
+    def stdin_for(self, data: dict):
+        return types.SimpleNamespace(buffer=io.BytesIO(json.dumps(data).encode("utf-8")))
+
+    def test_empty_server_uses_default(self):
+        """NTFY_SERVER が空文字なら未設定と同じく既定のサーバー（DEFAULT_SERVER）へ送る."""
+        _Capture.received = []
+        server = http.server.HTTPServer(("127.0.0.1", 0), _Capture)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        local = f"http://127.0.0.1:{server.server_address[1]}"
+        env = {"NTFY_TOPIC": "test-topic", "NTFY_SERVER": ""}
+        try:
+            with mock.patch.dict(os.environ, env), mock.patch.object(
+                self.notify, "DEFAULT_SERVER", local
+            ), mock.patch.object(self.notify.sys, "stdin", self.stdin_for({"hook_event_name": "Stop", "cwd": self.repo})):
+                self.notify.main()
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(len(_Capture.received), 1)
+        payload = json.loads(_Capture.received[0].decode("utf-8"))
+        self.assertEqual(payload["topic"], "test-topic")
+        self.assertEqual(payload["title"], "Claude Code (server-test)")
+
+    def test_invalid_server_values_exit_quietly(self):
+        """スキーム無し・不正ポートの NTFY_SERVER でも例外で落ちず（終了コード 0・スタックトレース無し）終わる."""
+        for value in ("ntfy.example.com", "https://host:abc", "http://127.0.0.1:abc/"):
+            with self.subTest(server=value):
+                env = dict(os.environ)
+                env["NTFY_TOPIC"] = "test-topic"
+                env["NTFY_SERVER"] = value
+                result = subprocess.run(
+                    [sys.executable, "-B", NOTIFY],
+                    input=json.dumps({"hook_event_name": "Stop", "cwd": self.repo}).encode("utf-8"),
+                    capture_output=True,
+                    env=env,
+                    timeout=TIMEOUT,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn(b"Traceback", result.stderr)
+                self.assertEqual(result.stderr, b"")
+
 
 # ---------------------------------------------------------------------------
 # notify.build_notification（どのイベントで通知するか）
@@ -1171,6 +1275,20 @@ class TestCheckSyncFetchSuccess(TempDirMixin, unittest.TestCase):
         self.git(self.repo, "checkout", "-q", "-b", "nouser")
         msg = self.run_hook()
         self.assertIn("nouser は upstream 未設定", msg)
+        self.assertNotIn("削除済み", msg)
+
+    def test_upstream_deleted_on_origin(self):
+        """Issue #103: upstream が origin で削除・prune された（PR マージ後の --delete-branch 等）ブランチ.
+
+        「分岐 (先行  / 遅れ ) — rebase/merge が必要」と誤表示せず，削除済みである旨を出す．
+        """
+        self.git(self.origin, "branch", "-D", self.BRANCH)  # origin 側でブランチを削除
+        self.git(self.repo, "fetch", "-q", "--prune", "origin")  # 追跡ブランチも消える
+        msg = self.run_hook()
+        self.assertIn(self.BRANCH + " の upstream は origin で削除済み", msg)
+        self.assertNotIn("分岐", msg)
+        self.assertNotIn("rebase/merge", msg)
+        self.assertNotIn("upstream 未設定", msg)
 
     # --- 打ち切りコマンドの選択 ---
     def test_uses_working_timeout(self):
