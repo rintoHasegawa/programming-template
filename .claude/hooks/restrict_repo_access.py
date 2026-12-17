@@ -21,7 +21,9 @@
   （Bash と同じ権限ルールが効き，Windows でも Git Bash で実行されるため．command を持たない
   WebSocket の監視（ws）はファイルを操作しないので判定の対象が無く，許可する）
 - インライン実行（python -c 等）: 削除系の呼び出しがありリポジトリ外のパスを
-  含む場合と，既知の上書き呼び出し（open(..., 'w') 等）の対象が既存ファイルの場合に拒否する
+  含む場合と，既知の上書き呼び出し（open(..., 'w') 等）の対象が既存ファイルの場合に拒否する．
+  短いオプションの結合・値の直結（bash -lc・sh -ec・python -Ic・python -c"..."・node -pe・perl -we 等）も
+  コードとして解析する．ヒアドキュメントの区切り語は Bash と同じ規則で読む（<<\\EOF・<<E"OF"・<<'E'OF 等）
 - 禁止リスト（deny_read）に該当するパスは，どの操作でも拒否する（許可ゾーン・allow_write より優先）
 - 入力の読み取りや判定で想定外の例外が起きたら拒否する（壊れた入力を含む．対象がリポジトリ外かは問わない）
 - Bash / PowerShell / Monitor のコマンドに NUL 文字があれば拒否する（コマンドの種類・対象を問わない）
@@ -211,6 +213,19 @@ INTERPRETER_CODE_OPTS = {
     "perl": {"-e", "-E"},
     "ruby": {"-e"},
     "php": {"-r"},
+}
+# 短いオプションの結合（-Ic・-we・-pe 等）と値の直結（-c"..."）で書かれたコードを拾うための表．
+# 名前: (コードを取るオプションの文字, それ以外の値を取るオプションの文字, 値を直結できるか)．
+# 値を取る文字に当たると残りはその値なので，そこで読むのをやめる（perl -ie は拡張子 e の -i）
+INTERPRETER_SHORT_CODE_OPTS = {
+    "python": ("c", "WXmQ", True),
+    "python3": ("c", "WXmQ", True),
+    "py": ("c", "WXmQ", True),
+    "node": ("ep", "rC", False),
+    "bun": ("ep", "rC", False),
+    "perl": ("eE", "iIMmxdDC", True),
+    "ruby": ("e", "IrCEFiKTWx", True),
+    "php": ("r", "cdfztBRFES", True),
 }
 SHELL_COMMANDS = {"bash", "sh", "zsh", "dash", "ksh"}
 POWERSHELL_COMMANDS = {"pwsh", "powershell"}
@@ -960,7 +975,59 @@ def load_allow_write(repo_root: str) -> list:
 #   "sep"    : コマンドの区切り（; && || | & 改行）
 #   "open"   : サブシェル開始 "(" ， "close": サブシェル終了 ")"
 #   "redir"  : リダイレクト演算子（> >> < << <<< 等）
-#   "heredoc": ヒアドキュメントの本文（直前の redir "<<" の後の word が区切り語）
+#   "heredoc": ヒアドキュメントの本文（直前の redir "<<" の後の word が区切り語）．
+#              付随情報は区切り語にクォート・バックスラッシュがあったか（True なら本文は展開されない）
+def read_heredoc_delimiter(command: str, i: int) -> tuple | None:
+    """`<<` / `<<-` の直後（位置 i）からヒアドキュメントの区切り語を Bash と同じ規則で読む.
+
+    (クォート除去後の区切り語, クォート・バックスラッシュがあったか, 区切り語の直後の位置) を返す．
+    区切り語が無い（行末・演算子が続く）場合は None．Bash と同じく語の終わり（空白・改行・
+    ; & | < > ( )）まで読み，途中のクォート（'E'OF・E"OF"）とバックスラッシュ（\\EOF・E\\OF）を取り除く．
+    展開（$ 等）はしない．
+    """
+    n = len(command)
+    while i < n and command[i] in " \t":
+        i += 1
+    buf: list = []
+    quoted = False
+    start = i
+    while i < n:
+        c = command[i]
+        if c in " \t\r\n;&|<>()":
+            break
+        if c == "'":
+            end = command.find("'", i + 1)
+            end = n if end == -1 else end
+            buf.append(command[i + 1:end])
+            quoted = True
+            i = end + 1
+            continue
+        if c == '"':
+            j = i + 1
+            while j < n and command[j] != '"':
+                if command[j] == "\\" and j + 1 < n and command[j + 1] in '"\\$`\n':
+                    if command[j + 1] != "\n":
+                        buf.append(command[j + 1])
+                    j += 2
+                    continue
+                buf.append(command[j])
+                j += 1
+            quoted = True
+            i = j + 1
+            continue
+        if c == "\\":
+            quoted = True
+            if i + 1 < n and command[i + 1] != "\n":
+                buf.append(command[i + 1])
+            i += 2
+            continue
+        buf.append(c)
+        i += 1
+    if i == start:
+        return None
+    return "".join(buf), quoted, min(i, n)
+
+
 def tokenize_bash(command: str) -> list:
     tokens: list = []
     buf: list = []
@@ -1070,13 +1137,13 @@ def tokenize_bash(command: str) -> list:
             i += len(op)
             if op in ("<<", "<<-"):
                 # 区切り語を先読みして本文の取り込みを予約する
-                m = re.match(r"\s*(['\"]?)([^\s'\";&|<>()]+)\1", command[i:])
-                if m:
-                    holder = ["heredoc", "", None]
-                    tokens.append(["word", m.group(2), None])
+                delimiter = read_heredoc_delimiter(command, i)
+                if delimiter is not None:
+                    delim, quoted, i = delimiter
+                    holder = ["heredoc", "", quoted]
+                    tokens.append(["word", delim, None])
                     tokens.append(holder)
-                    pending_heredocs.append([m.group(2), op == "<<-", holder])
-                    i += m.end()
+                    pending_heredocs.append([delim, op == "<<-", holder])
             continue
         buf.append(c)
         in_word = True
@@ -1720,7 +1787,7 @@ def analyze_inline(cmd: str, args: list, stdin_codes: list, cwd: str | None, fin
     stdin_codes はヒアドキュメント・ヒア文字列で標準入力に渡したコード（Bash のみ）．
     """
     if cmd in SHELL_COMMANDS:
-        for c in option_values(args, {"-c"}) + stdin_codes:
+        for c in shell_inline_code(args) + stdin_codes:
             analyze_bash(c, cwd, findings, depth + 1)
     elif cmd in POWERSHELL_COMMANDS:
         for c in powershell_inline_code(args):
@@ -1729,8 +1796,58 @@ def analyze_inline(cmd: str, args: list, stdin_codes: list, cwd: str | None, fin
         collect_cmd_exe(cmd_exe_args(args), cwd, findings)
     elif cmd in INTERPRETER_CODE_OPTS or re.match(r"^python\d", cmd):
         opts = INTERPRETER_CODE_OPTS.get(cmd, {"-c"})
-        for c in option_values(args, opts) + stdin_codes:
+        # 1 文字のオプション（-c・-e 等）は結合・直結も含めて short_code_values で拾う
+        codes = option_values(args, {o for o in opts if not re.match(r"^-[^-]$", o)})  # --eval・deno の eval 等
+        short = INTERPRETER_SHORT_CODE_OPTS.get(cmd if cmd in INTERPRETER_CODE_OPTS else "python")
+        if short:
+            codes += short_code_values(args, *short)
+        for c in codes + stdin_codes:
             collect_inline_literals(c, cmd, cwd, findings, dialect)
+
+
+def shell_inline_code(args: list) -> list:
+    """bash -c・-lc・-ec・-cl 等で渡したコードを返す.
+
+    `-` で始まり `--` で始まらない引数が c を含めば -c の指定とみなし，直後の引数と，それ以降で
+    最初のオプションでない引数（bash -c -e 'code' 等）をコードとして返す（安全側に両方とも解析する）．
+    """
+    codes = []
+    for idx, a in enumerate(args):
+        if not a.startswith("-") or a.startswith("--") or "c" not in a:
+            continue
+        rest = args[idx + 1:]
+        if not rest:
+            continue
+        codes.append(rest[0])
+        first = next((pos for pos, r in enumerate(rest) if not r.startswith(("-", "+"))), None)
+        if first:  # 0（直後の引数）は追加済み
+            codes.append(rest[first])
+    return codes
+
+
+def short_code_values(args: list, code_letters: str, value_letters: str, attached: bool) -> list:
+    """インタプリタの短いオプションの結合・値の直結で渡したコードを返す（python -Ic・perl -we・python -c"..." 等）.
+
+    `-` で始まり `--` で始まらない引数を先頭から 1 文字ずつ読み，コードを取る文字に当たれば，
+    残りがあればそれ（値の直結．attached が True のときだけ）を，無ければ次の引数をコードとする．
+    それ以外の値を取る文字に当たれば残りはその値なので読むのをやめる．
+    """
+    codes = []
+    for idx, a in enumerate(args):
+        if not a.startswith("-") or a.startswith("--"):
+            continue
+        for pos in range(1, len(a)):
+            letter = a[pos]
+            if letter in code_letters:
+                remainder = a[pos + 1:]
+                if attached and remainder:
+                    codes.append(remainder)
+                elif idx + 1 < len(args):
+                    codes.append(args[idx + 1])
+                break
+            if letter in value_letters:
+                break
+    return codes
 
 
 def cmd_exe_args(args: list) -> list:

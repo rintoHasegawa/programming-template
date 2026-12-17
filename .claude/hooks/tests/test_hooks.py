@@ -5501,5 +5501,232 @@ class TestAllowWriteViaMain(AllowWriteSandboxMixin, HookIOMixin, unittest.TestCa
         self.assertHookDenies(self.feed_wrapper(self.raw(data)))
 
 
+class TestRestrictHeredocDelimiter(RestrictSandboxMixin, unittest.TestCase):
+    """Issue #99: ヒアドキュメントの区切り語を Bash と同じ規則で読むこと.
+
+    区切り語のクォート・バックスラッシュを取り除いて読まないと，ヒアドキュメントより後ろの
+    コマンドが本文として扱われ解析されない（リポジトリ外の削除の見逃し）．
+    """
+
+    DELIMITERS = ("\\EOF", "E\\OF", 'E"OF"', "'E'OF", "'EOF'", '"EOF"', "EOF")
+
+    def test_delete_after_heredoc_denied(self):
+        """区切り語の書き方を問わず，本文の後ろのリポジトリ外の削除を拒否する."""
+        d = _fwd(os.path.join(self.out, "other"))
+        for delim in self.DELIMITERS:
+            for op in ("<<", "<<-"):
+                cmd = f"cat {op}{delim}\nhello\nEOF\nrm -rf \"{d}\""
+                with self.subTest(cmd):
+                    self.assertDenied(self.bash(cmd), cmd)
+
+    def test_delete_after_heredoc_with_space_before_delimiter_denied(self):
+        d = _fwd(os.path.join(self.out, "other"))
+        for delim in ("\\EOF", "E\\OF", 'E"OF"', "'E'OF"):
+            cmd = f"cat << {delim} > notes.txt\nhello\nEOF\nrm -rf \"{d}\""
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_body_ends_at_unquoted_delimiter_line(self):
+        """`<<E\\OF` の区切り語は EOF．本文は最初の行 EOF で終わり，続く rm はコマンドとして解析される."""
+        d = _fwd(os.path.join(self.out, "other"))
+        cmd = f"cat <<E\\OF\nEOF\nrm -rf \"{d}\"\nE\\OF"
+        self.assertDenied(self.bash(cmd), cmd)
+
+    def test_delete_on_same_line_as_heredoc_denied(self):
+        d = _fwd(os.path.join(self.out, "other"))
+        for delim in ("EOF", "\\EOF", "'EOF'", 'E"OF"'):
+            for sep in (";", " ;", " && ", " | "):
+                cmd = f"cat <<{delim}{sep}rm -rf \"{d}\"\nhello\nEOF"
+                with self.subTest(cmd):
+                    self.assertDenied(self.bash(cmd), cmd)
+
+    def test_heredoc_body_passed_to_shell_denied(self):
+        """bash に標準入力で渡した本文も，区切り語を正しく読んでコードとして解析する."""
+        d = _fwd(os.path.join(self.out, "other"))
+        for delim in self.DELIMITERS:
+            cmd = f"bash <<{delim}\nrm -rf \"{d}\"\nEOF"
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_heredoc_body_passed_to_python_denied(self):
+        d = _fwd(os.path.join(self.out, "other"))
+        for delim in ("\\EOF", "'E'OF", 'E"OF"'):
+            cmd = f"python - <<{delim}\nimport shutil\nshutil.rmtree('{d}')\nEOF"
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_commit_message_heredoc_allowed(self):
+        """git commit の本文（危険な文字列を含んでも）は解析しない（誤 DENY を増やさない）."""
+        bodies = ("[fix] 区切り語を直す\n\n詳細", "[fix] rm -rf / を防ぐ\n\nrm -rf /\nrm -rf ~")
+        for body in bodies:
+            for delim in ("'EOF'", '"EOF"', "\\EOF", "E\\OF", "'E'OF"):
+                cmd = f"git commit -m \"$(cat <<{delim}\n{body}\nEOF\n)\""
+                with self.subTest(cmd):
+                    self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_plain_text_heredoc_allowed(self):
+        cases = [
+            "cat <<EOF > notes.txt\nrm -rf /\nEOF",
+            "cat <<-EOF > notes.txt\n\trm -rf /\n\tEOF",
+            "cat <<-'EOF' > notes.txt\n\trm -rf /\n\tEOF",
+            "cat <<\"EOF\" > notes.txt\nrm -rf /\nEOF\necho done",
+            "cat <<'EOF' > notes.txt\nrm -rf /\nEOF\nrm -rf build",
+            "cat <<\\EOF > notes.txt\nrm -rf /\nEOF\nrm -rf build",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_heredoc_to_shell_inside_repo_allowed(self):
+        for delim in ("'EOF'", '"EOF"', "\\EOF", "E\\OF"):
+            cmd = f"bash <<{delim}\nrm -rf build\nls sub\nEOF"
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_quoted_flag_recorded(self):
+        """区切り語にクォート・バックスラッシュがあったかが heredoc トークンに記録されること."""
+        cases = {
+            "EOF": False, "\\EOF": True, "E\\OF": True, 'E"OF"': True, "'E'OF": True,
+            "'EOF'": True, '"EOF"': True,
+        }
+        for delim, quoted in cases.items():
+            cmd = f"cat <<{delim}\nbody\nEOF\necho x"
+            with self.subTest(delim):
+                tokens = self.rra.tokenize_bash(cmd)
+                heredocs = [t for t in tokens if t[0] == "heredoc"]
+                self.assertEqual(len(heredocs), 1, tokens)
+                self.assertEqual(heredocs[0][2], quoted)
+                self.assertIn("body", heredocs[0][1])
+                self.assertNotIn("echo", heredocs[0][1])
+                words = [t[1] for t in tokens if t[0] == "word"]
+                self.assertIn("EOF", words)
+                self.assertIn("echo", words)
+
+    def test_via_main_bash_tool(self):
+        env = dict(os.environ, CLAUDE_PROJECT_DIR=self.repo)
+        d = _fwd(os.path.join(self.out, "other"))
+        deny = self.run_main({"tool_name": "Bash", "cwd": self.repo,
+                              "tool_input": {"command": f"cat <<\\EOF\nhi\nEOF\nrm -rf \"{d}\""}}, env)
+        self.assertEqual(self.decision(deny), "deny")
+        allow = self.run_main({"tool_name": "Bash", "cwd": self.repo,
+                               "tool_input": {"command": "git commit -F - <<'EOF'\n[fix] x\n\nrm -rf /\nEOF"}}, env)
+        self.assertEqual(allow.returncode, 0, allow.stderr)
+        self.assertIsNone(self.decision(allow))
+
+
+class TestRestrictCombinedInlineFlags(RestrictSandboxMixin, unittest.TestCase):
+    """Issue #99: 短いオプションの結合・値の直結で渡したインラインコードも解析すること."""
+
+    def deny_cases(self) -> list:
+        d = _fwd(os.path.join(self.out, "other"))
+        ex = _fwd(self.existing)
+        return [
+            f"bash -lc 'rm -rf \"{d}\"'",
+            f"sh -ec 'rm -rf \"{d}\"'",
+            f"bash -cl 'rm -rf \"{d}\"'",
+            f"bash -xec 'rm -rf \"{d}\"'",
+            f"zsh -fc 'rm -rf \"{d}\"'",
+            f"bash -c -e 'rm -rf \"{d}\"'",
+            f"bash -e -c 'rm -rf \"{d}\"'",
+            f"bash -l -c 'rm -rf \"{d}\"'",
+            f"python -Ic \"import shutil; shutil.rmtree('{d}')\"",
+            f"python3 -Bc \"import os; os.remove('{ex}')\"",
+            f"python -c\"import shutil; shutil.rmtree('{d}')\"",
+            f"python -c'import shutil; shutil.rmtree(\"{d}\")'",
+            f"python3.12 -Ic \"import shutil; shutil.rmtree('{d}')\"",
+            f"node -pe \"require('fs').rmSync('{d}', {{recursive: true}})\"",
+            f"node -ep \"require('fs').rmSync('{d}', {{recursive: true}})\"",
+            f"perl -we 'use File::Path; rmtree(\"{d}\")'",
+            f"perl -e'unlink(\"{ex}\")'",
+            f"perl -wE 'unlink(\"{ex}\")'",
+            f"ruby -we 'require \"fileutils\"; FileUtils.rm_rf(\"{d}\")'",
+            f"php -r 'unlink(\"{ex}\");'",
+            f"php -nr 'unlink(\"{ex}\");'",
+        ]
+
+    def test_bash_combined_flags_delete_denied(self):
+        for cmd in self.deny_cases():
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_powershell_combined_flags_delete_denied(self):
+        d = _fwd(os.path.join(self.out, "other"))
+        cases = [
+            f"bash -lc 'rm -rf \"{d}\"'",
+            f"python -Ic \"import shutil; shutil.rmtree('{d}')\"",
+            f"node -pe \"require('fs').rmSync('{d}', {{recursive: true}})\"",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertDenied(self.ps(cmd), cmd)
+
+    def test_nested_combined_flags_denied(self):
+        d = _fwd(os.path.join(self.out, "other"))
+        cmd = f"bash -lc \"python -Ic \\\"import shutil; shutil.rmtree('{d}')\\\"\""
+        self.assertDenied(self.bash(cmd), cmd)
+
+    def test_existing_forms_still_work(self):
+        d = _fwd(os.path.join(self.out, "other"))
+        for cmd in (f"bash -c 'rm -rf \"{d}\"'", f"python -c \"import shutil; shutil.rmtree('{d}')\"",
+                    f"node -e \"require('fs').rmSync('{d}', {{recursive: true}})\"",
+                    f"node --eval \"require('fs').rmSync('{d}', {{recursive: true}})\"",
+                    f"perl -e 'unlink(\"{d}\")'"):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_legitimate_forms_allowed(self):
+        ex = _fwd(self.existing)
+        cases = [
+            "bash -c 'rm -rf build'",
+            "bash -lc 'rm -rf build && ls sub'",
+            "sh -ec 'echo hi'",
+            "bash -c -e 'rm -rf build'",
+            "bash -cl 'npm test'",
+            "bash script.sh",
+            "bash -x script.sh",
+            "python -c \"print(1)\"",
+            f"python -c \"print(open('{ex}').read())\"",
+            "python -Ic \"import shutil; shutil.rmtree('build')\"",
+            "python -c\"print(1)\"",
+            "python -m pytest -q",
+            "python -mpytest -q",
+            "python -W ignore -c \"print(1)\"",
+            "python -Werror -c \"print(1)\"",
+            "python -B -m unittest discover -s tests",
+            "perl -i.bak -pe 's/a/b/' file.txt",
+            "perl -pi -e 's/a/b/' file.txt",
+            "perl -ne 'print if /x/' file.txt",
+            "perl -we 'print 1'",
+            "node -e \"console.log(1)\"",
+            "node --eval \"console.log(1)\"",
+            "node -pe \"1+1\"",
+            "node -r dotenv/config app.js",
+            "ruby -e 'puts 1'",
+            "php -r 'echo 1;'",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_legitimate_forms_allowed_from_powershell(self):
+        for cmd in ("bash -lc 'rm -rf build'", "python -Ic \"print(1)\"", "node -pe \"1+1\"",
+                    "python -m pytest -q"):
+            with self.subTest(cmd):
+                self.assertAllowed(self.ps(cmd), cmd)
+
+    def test_via_main_bash_and_powershell_tools(self):
+        env = dict(os.environ, CLAUDE_PROJECT_DIR=self.repo)
+        d = _fwd(os.path.join(self.out, "other"))
+        for tool in ("Bash", "PowerShell"):
+            with self.subTest(tool):
+                deny = self.run_main({"tool_name": tool, "cwd": self.repo,
+                                      "tool_input": {"command": f"bash -lc 'rm -rf \"{d}\"'"}}, env)
+                self.assertEqual(self.decision(deny), "deny")
+                allow = self.run_main({"tool_name": tool, "cwd": self.repo,
+                                       "tool_input": {"command": "bash -lc 'rm -rf build'"}}, env)
+                self.assertEqual(allow.returncode, 0, allow.stderr)
+                self.assertIsNone(self.decision(allow))
+
+
 if __name__ == "__main__":
     unittest.main()
