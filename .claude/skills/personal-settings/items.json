@@ -1,0 +1,45 @@
+{
+  "_comment": "個人設定の一覧．personal_settings.py が読む．項目を増やすときはここに追記し，GUIDE_01「環境構築」の個人設定の説明も見直す．path は settings.json 内のキーの階層，type は string か list，example は未設定時に示す書き方の例（<...> はユーザーが自分の値に置き換える），level は recommended（未設定を警告する）か optional，scope は auto（ホスト OS ではユーザー設定 ~/.claude/settings.json，dev container ではプロジェクトの .claude/settings.local.json）か project（常にプロジェクトの .claude/settings.local.json），secret が true なら値を表示しない．",
+  "items": [
+    {
+      "name": "language",
+      "path": ["language"],
+      "type": "string",
+      "level": "recommended",
+      "scope": "auto",
+      "secret": false,
+      "example": "japanese",
+      "description": "Claude の返答の言語．未設定だと英語で返答することがある"
+    },
+    {
+      "name": "NTFY_TOPIC",
+      "path": ["env", "NTFY_TOPIC"],
+      "type": "string",
+      "level": "optional",
+      "scope": "auto",
+      "secret": true,
+      "example": "<トピック名>",
+      "description": "スマホへのプッシュ通知（ntfy）の送信先トピック．未設定なら通知しない．パスワードと同様に扱う（GUIDE_01「環境構築」のスマホへのプッシュ通知）"
+    },
+    {
+      "name": "NTFY_SERVER",
+      "path": ["env", "NTFY_SERVER"],
+      "type": "string",
+      "level": "optional",
+      "scope": "auto",
+      "secret": false,
+      "example": "https://ntfy.example.com",
+      "description": "ntfy の送信先サーバー．未設定なら https://ntfy.sh（自前のサーバーを使うときだけ設定する）"
+    },
+    {
+      "name": "additionalDirectories",
+      "path": ["permissions", "additionalDirectories"],
+      "type": "list",
+      "level": "optional",
+      "scope": "project",
+      "secret": false,
+      "example": "<隣のリポジトリの絶対パス>",
+      "description": "Claude の作業場所に加えるリポジトリ外のディレクトリ．パソコンごとにパスが違うので常にプロジェクトの .claude/settings.local.json に書く（GUIDE_01「環境構築」のリポジトリ外アクセス制限フック）"
+    }
+  ]
+}

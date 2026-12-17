@@ -23,7 +23,7 @@
 
 | レイヤ | 対象 | 存在するモード |
 | --- | --- | --- |
-| 共通層 | `GUIDE_01`・`GUIDE_02`，`.claude/rules/` のすべて，`.claude/agents/`，`.claude/hooks/`（`check_sync.sh` 以外．`restrict_repo_access.py`・`notify.py`・`run_python.sh`・`tests/`），`settings.json`（SessionStart 配線以外），`.claude/template-overrides.md`（雛形），skills（`commit`（+ `reference.md`・`push-merge.md`）・`implement`・`setup`（+ `reference.md`）・`sync-template`（+ `reference.md`）・`set-mode`・`auto-refactor`（+ `rules.md`・`item.md`）・`auto-audit`（+ `rules.md`・`item.md`）・`consult`・`deps-update`（+ `reference.md`）・`verify`（+ `profile-template.md`）・`task-create`・`task-start`（+ `reference.md`）・`task-handoff`） | solo・team 両方 |
+| 共通層 | `GUIDE_01`・`GUIDE_02`，`.claude/rules/` のすべて，`.claude/agents/`，`.claude/hooks/`（`check_sync.sh` 以外．`restrict_repo_access.py`・`notify.py`・`run_python.sh`・`tests/`），`settings.json`（SessionStart 配線以外），`.claude/template-overrides.md`（雛形），skills（`commit`（+ `reference.md`・`push-merge.md`）・`implement`・`setup`（+ `reference.md`）・`sync-template`（+ `reference.md`）・`set-mode`・`personal-settings`（+ `items.json`・`personal_settings.py`）・`auto-refactor`（+ `rules.md`・`item.md`）・`auto-audit`（+ `rules.md`・`item.md`）・`consult`・`deps-update`（+ `reference.md`）・`verify`（+ `profile-template.md`）・`task-create`・`task-start`（+ `reference.md`）・`task-handoff`） | solo・team 両方 |
 | team 層 | `GUIDE_03`，`.claude/hooks/check_sync.sh`，`settings.json` の SessionStart 配線 | team のみ |
 
 - 作業の記録先（PR の本文・関係するドキュメント・Issue）の振り分けは solo・team 共通（GUIDE_02「作業記録の残し方」）．team モードではこれに加えて，タスクを GitHub Issues で追う（GUIDE_03）．
@@ -116,10 +116,13 @@
     - `settings.json` の `permissions.deny`（例: `"Read(~/.ssh/**)"`・`"Edit(~/.ssh/**)"`．Claude Code 本体が Read・Edit 系ツールを確実に止める）
     - Bash・PowerShell の実行前に確認を挟む権限モード（auto mode や `--dangerously-skip-permissions` を使わず，コマンドごとに承認する）
     - バックアップ（Git 管理外の大事なデータは定期的に退避する）
+- **個人設定（`/personal-settings`）**: 返答の言語（`language`）・通知の送信先（`NTFY_TOPIC` 等）・作業場所に加えるディレクトリ（`permissions.additionalDirectories`）のように，人やパソコンごとに違う設定は共有の `.claude/settings.json` に書かず，各自が書く．書き先は環境で決まる: ホスト OS ではユーザー設定 `~/.claude/settings.json`（全プロジェクトで効く），dev container ではプロジェクトの `.claude/settings.local.json`（gitignore 済み．ホストの `~/.claude` はコンテナから見えないため）．パソコンごとにパスが違う項目は環境にかかわらず `.claude/settings.local.json` に書く
+  - 項目の一覧は `.claude/skills/personal-settings/items.json` にまとめてある．`/personal-settings` を実行すると，Claude が環境を判定して各項目が設定済みかを確認し，未設定の項目の書き先と書き方（JSON の例）を示す．秘密の値は表示しない
+  - 設定ファイルの編集はユーザーが行う（Claude はユーザー設定を書き換えない．`CLAUDE.md`「手動確認が必要な作業」）．項目を増やすときは `items.json` に追記する
 - **スマホへのプッシュ通知（任意）**: テンプレート同梱の `.claude/settings.json` は，作業完了（`Stop`）・許可待ちと MCP サーバーからの入力要求（`Notification` の `permission_prompt`・`elicitation_dialog`・`elicitation_url_dialog`）・質問（`PreToolUse` の `AskUserQuestion`）で `.claude/hooks/notify.py` を呼び，[ntfy](https://ntfy.sh) 経由でスマホに通知する（ホスト OS・dev container のどちらでも動く）．送信先トピックが未設定なら何もしないため，受け取りたい人だけ以下を行う．
   - スマホに ntfy アプリを入れ，推測されにくいトピック名（例: `claude-` ＋ランダムな英数字）を購読する．トピック名を知っていれば誰でも購読・送信できるため，パスワードと同様に扱いリポジトリには書かない
   - iPhone でアプリを開くと届いているのにプッシュ通知が出ない場合は，トピックを削除してアプリを再起動し，購読し直す（ntfy の既知の問題．購読し直すと通知の登録がやり直される）
-  - `{ "env": { "NTFY_TOPIC": "<トピック名>" } }` を以下のいずれかに書く（既存の設定がある場合は `env` にキーを追加する．反映されない場合はセッションを再起動する）
+  - `{ "env": { "NTFY_TOPIC": "<トピック名>" } }` を以下のいずれかに書く（書けているかは `/personal-settings` で確認できる．既存の設定がある場合は `env` にキーを追加する．反映されない場合はセッションを再起動する）
     - **dev container を使わない場合**: ユーザー設定 `~/.claude/settings.json` に書く．デバイスごとに 1 回でよく，全プロジェクトで共通のトピックに通知される（フックの無いプロジェクトでは何も起きない）．プロジェクトフォルダがクラウド同期（OneDrive 等）されていてもトピック名が同期されない
     - **dev container を使う場合**: プロジェクトの `.claude/settings.local.json`（gitignore 済み）に書く．ホストの `~/.claude` は通常コンテナから見えないが，ワークスペースはコンテナに共有されるため，プロジェクトごとに 1 回でよい
     - 両方に書いた場合はプロジェクトの `.claude/settings.local.json` が優先される
