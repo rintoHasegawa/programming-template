@@ -78,6 +78,13 @@
 - `..` は文字列の正規化に加え，OS と同じ順に要素をたどる解決（リンク・ジャンクションを解決してから
   親に上がる）でも判定する．どちらかでリポジトリ外や既存ファイルに当たれば拒否・上書き扱いにする
 - cd - / pushd - / Set-Location - / + / Push-Location - / + は，同じコマンド内で追跡できる場合だけ移動先を解決する
+- Bash の cd / pushd / popd は区切りに合わせて追跡する．パイプの各側の cd と，& で終わるリスト（&& / || で
+  つながった一続き）の中の移動は後続に反映しない．&& 以外（; || 改行 & 等）が続く cd は成功が保証されないので，
+  移動先がフック実行時点で既存のディレクトリでなければ，移動前の場所でも後続を判定する
+- 前置コマンド（sudo・env・timeout・nice・ionice・stdbuf・exec・xargs 等）の値を取るオプションは値も読み飛ばす
+  （env -S の値は分割してコマンドとして読む）．cp・mv・ln・install 等の短いオプションの束は 1 文字ずつ読み，
+  値を取る文字（-t・-S 等）以降を値とする（cp -rt DIR・mv -vt DIR・ln -sft DIR・install -Dt DIR の DIR は書き込み先）．
+  cp・mv の -n（--no-clobber）は，後ろに -f・--force・-i・--interactive が無いときだけ上書きしないものとみなす
 
 限界（重要）:
   本フックはコマンド文字列の静的解析であり，原理的に完全には防げない．変数展開
@@ -93,8 +100,13 @@
   許可，それ以外は拒否する．読み取り（禁止リスト）の判定はワイルドカードを展開しない．
   cmd.exe のコマンド・インライン実行のコードは波括弧・ワイルドカード・リンクの展開の対象外．
   Windows PowerShell 5.1 は Set-Location - / Push-Location - を受け付けず元の場所に留まるが，追跡は 7 系の挙動に合わせる．
-  pushd -n <dir>（実際には移動しないが移動として扱う），サブシェル内の pushd / popd
-  （スタックを復元しない）は，実際の対象とずれることがある．
+  pushd -n <dir>（実際には移動しないが移動として扱う）は，実際の対象とずれることがある．
+  && でつないだ cd は成功したものとして追跡するので，false && cd x; のように cd が実行されない書き方や，
+  ; / || の後の既存ディレクトリへの cd が失敗する場合（権限が無い等）は，実際の対象とずれることがある．
+  移動先が変数等で解決できない cd は，移動前の場所での判定を併せて行わない．逆に，同じコマンド内で先に
+  作ったディレクトリへの ; の後の cd（mkdir x; cd x; ...）は失敗しうるものとして移動前の場所でも判定するので，
+  実害のない操作が拒否されることがある．移動前後の場所の候補は 8 個までしか併せて判定しない．
+  env -C・sudo -D 等の前置コマンドによる作業ディレクトリの変更は追跡しない．
   逆にインライン実行は，削除系の呼び出しとリポジトリ外のパス（文字列・コメント中の
   ものも含む）が同時に現れると，削除対象でなくても拒否することがある．
   cmd.exe の引数のうち /opt のように / の後に要素が 1 つだけのパスは，スイッチ
@@ -212,6 +224,25 @@ BASH_PREFIX_COMMANDS = {
     "sudo", "doas", "env", "command", "builtin", "exec", "nohup", "time",
     "nice", "ionice", "stdbuf", "xargs", "timeout", "unbuffer",
 }
+# 前置コマンドの，値を別の語で取るオプション（値の語を本体のコマンドと見なさないよう読み飛ばす）．
+# 短いオプションは束（sudo -Eu root 等）でも，値を取る文字が束の最後なら次の語を値とする
+BASH_PREFIX_OPTS_WITH_VALUE = {
+    "sudo": {"-u", "-g", "-h", "-p", "-C", "-U", "-r", "-t", "-D", "-R", "-T",
+             "--user", "--group", "--host", "--prompt", "--close-from", "--other-user",
+             "--role", "--type", "--chdir", "--chroot", "--command-timeout"},
+    "doas": {"-u", "-C"},
+    "env": {"-u", "-C", "-S", "--unset", "--chdir", "--split-string"},
+    "exec": {"-a"},
+    "nice": {"-n", "--adjustment"},
+    "ionice": {"-c", "-n", "-p", "-P", "-u", "--class", "--classdata", "--pid", "--pgid", "--uid"},
+    "stdbuf": {"-i", "-o", "-e", "--input", "--output", "--error"},
+    "timeout": {"-k", "-s", "--kill-after", "--signal"},
+    "time": {"-f", "-o", "--format", "--output"},
+    "xargs": {"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file", "--delimiter", "--eof",
+              "--replace", "--max-lines", "--max-args", "--max-procs", "--max-chars", "--process-slot-var"},
+}
+# env -S（--split-string）の値は，空白で区切ってコマンドの語として扱う
+ENV_SPLIT_STRING_OPTS = {"-S", "--split-string"}
 # VAR=値 形式の環境変数の指定
 ENV_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 # インライン実行を受け付けるインタプリタと，コード文字列を取るオプション
@@ -1561,6 +1592,32 @@ def split_segments(tokens: list) -> list:
     return segments
 
 
+def split_segments_with_seps(tokens: list) -> list:
+    """split_segments と同じ分割を，前後の区切り記号付きの [要素, 直前の区切り, 直後の区切り] で返す.
+
+    区切りは ; && || | |& & 改行 等の文字列．直前・直後がサブシェルの開始・終了なら "(" / ")"，
+    コマンドの先頭・末尾なら None．
+    """
+    items: list = []
+    current: list = []
+    last = None
+    for tok in tokens:
+        if tok[0] in ("sep", "open", "close"):
+            if current:
+                items.append([current, last, None])
+                current = []
+            if items and items[-1][2] is None:
+                items[-1][2] = tok[1]
+            if tok[0] in ("open", "close"):
+                items.append([tok[0], last if tok[0] == "open" else None, None])
+            last = tok[1]
+            continue
+        current.append(tok)
+    if current:
+        items.append([current, last, None])
+    return items
+
+
 # ---------------------------------------------------------------------------
 # 解析結果の収集
 # ---------------------------------------------------------------------------
@@ -1692,6 +1749,7 @@ def collect_cmd_exe(args: list, cwd: str | None, findings: Findings) -> None:
 
 def strip_bash_prefixes(words: list) -> list:
     """sudo / env / VAR=値 等のプレフィックスを取り除いた argv を返す."""
+    words = list(words)
     idx = 0
     while idx < len(words):
         if ENV_ASSIGNMENT.match(words[idx]):
@@ -1699,15 +1757,47 @@ def strip_bash_prefixes(words: list) -> list:
             continue
         base = command_basename(words[idx])
         if base in BASH_PREFIX_COMMANDS:
+            with_value = BASH_PREFIX_OPTS_WITH_VALUE.get(base, set())
             idx += 1
-            # プレフィックスのオプションと，timeout の時間指定を読み飛ばす
+            # プレフィックスのオプション（値を取るものは値も）と，timeout の時間指定を読み飛ばす
             while idx < len(words) and (words[idx].startswith("-") or ENV_ASSIGNMENT.match(words[idx])):
+                word = words[idx]
                 idx += 1
+                if word == "--":
+                    break
+                name, value = prefix_option_value(word, with_value)
+                if name is None:
+                    continue
+                if value is None and idx < len(words):
+                    value = words[idx]
+                    idx += 1
+                if base == "env" and name in ENV_SPLIT_STRING_OPTS and value:
+                    # env -S 'rm -rf x' は値を分割して実行する
+                    words[idx:idx] = value.split()
             if base == "timeout" and idx < len(words):
                 idx += 1
             continue
         break
     return words[idx:]
+
+
+def prefix_option_value(word: str, with_value: set) -> tuple:
+    """前置コマンドのオプションの語から (値を取るオプションの名前, 語に直結した値) を返す.
+
+    値を取らないオプションは (None, None)．値が次の語にある場合は値を None で返す.
+    """
+    if word.startswith("--"):
+        name, sep, value = word.partition("=")
+        if name not in with_value:
+            return None, None
+        return name, (value if sep else None)
+    if ENV_ASSIGNMENT.match(word):
+        return None, None
+    for pos in range(1, len(word)):
+        name = "-" + word[pos]
+        if name in with_value:
+            return name, (word[pos + 1:] or None)
+    return None, None
 
 
 def command_basename(word: str) -> str:
@@ -1719,33 +1809,71 @@ def command_basename(word: str) -> str:
     return base
 
 
-def split_option_args(cmd: str, args: list) -> tuple:
-    """args を (非オプション引数のリスト, -t 等の書き込み先ディレクトリのリスト) に分ける."""
+def scan_bash_options(cmd: str, args: list) -> list:
+    """args を指定順に (名前, 値) の並びに読み分ける．非オプション引数は名前が None.
+
+    短いオプションの束（-rt DIR・-vtDIR 等）は 1 文字ずつ調べ，値を取る文字（BASH_OPTS_WITH_VALUE）に
+    当たったら束の残り（無ければ次の引数）をその値とする．-- 以降はすべて非オプション引数．
+    """
     with_value = BASH_OPTS_WITH_VALUE.get(cmd, set())
-    positional: list = []
-    target_dirs: list = []
+    result: list = []
     idx = 0
     end_of_opts = False
     while idx < len(args):
         a = args[idx]
         if end_of_opts or not a.startswith("-") or a == "-":
-            positional.append(a)
+            result.append((None, a))
         elif a == "--":
             end_of_opts = True
-        elif "=" in a and a.startswith("--"):
-            name, value = a.split("=", 1)
-            if name in BASH_TARGET_DIR_OPTS:
-                target_dirs.append(value)
-        elif a in with_value:
-            if idx + 1 < len(args):
-                if a in BASH_TARGET_DIR_OPTS:
-                    target_dirs.append(args[idx + 1])
+        elif a.startswith("--"):
+            if "=" in a:
+                result.append(tuple(a.split("=", 1)))
+            elif a in with_value:
+                value = args[idx + 1] if idx + 1 < len(args) else None
                 idx += 1
-        elif a[:2] in with_value and len(a) > 2 and not a.startswith("--"):
-            if a[:2] in BASH_TARGET_DIR_OPTS:
-                target_dirs.append(a[2:])
+                result.append((a, value))
+            else:
+                result.append((a, None))
+        else:
+            for pos in range(1, len(a)):
+                name = "-" + a[pos]
+                if name in with_value:
+                    value = a[pos + 1:]
+                    if not value:
+                        value = args[idx + 1] if idx + 1 < len(args) else None
+                        idx += 1
+                    result.append((name, value))
+                    break
+                result.append((name, None))
         idx += 1
+    return result
+
+
+def split_option_args(cmd: str, args: list) -> tuple:
+    """args を (非オプション引数のリスト, -t 等の書き込み先ディレクトリのリスト) に分ける."""
+    positional: list = []
+    target_dirs: list = []
+    for name, value in scan_bash_options(cmd, args):
+        if name is None:
+            positional.append(value)
+        elif name in BASH_TARGET_DIR_OPTS and value is not None:
+            target_dirs.append(value)
     return positional, target_dirs
+
+
+def is_no_clobber(cmd: str, args: list) -> bool:
+    """cp / mv の -n（--no-clobber）が有効かを判定する.
+
+    GNU・BSD の mv は -i・-f・-n のうち最後に指定したものが効くので，-n の後ろに -f・--force・-i が
+    あれば上書きしうるとみなす（cp にも同じ規則を当てる．BSD の cp は同じ挙動で，GNU の cp では安全側の誤検知になる）.
+    """
+    last = None
+    for name, _ in scan_bash_options(cmd, args):
+        if name in ("-n", "--no-clobber"):
+            last = "n"
+        elif name in ("-f", "--force", "-i", "--interactive"):
+            last = "f"
+    return last == "n"
 
 
 def is_remote(path: str) -> bool:
@@ -1831,7 +1959,7 @@ def write_targets_bash(cmd: str, args: list, cwd: str | None, dialect: str = "ba
             return result
         if cmd == "ln" and not (has_short_flag(args, "f") or "--force" in args):
             return result  # -f が無ければ既存のリンク先を置き換えない
-        if cmd in ("cp", "mv") and (has_short_flag(args, "n") or "--no-clobber" in args):
+        if cmd in ("cp", "mv") and is_no_clobber(cmd, args):
             return result
         if cmd == "install" and (has_short_flag(args, "d") or "--directory" in args):
             return result  # ディレクトリ作成
@@ -1926,107 +2054,174 @@ def record_bash_arg_reads(cmd: str, arg: str, cwd: str | None, findings: Finding
             findings.reads.append((cmd, candidate, resolve_path(candidate, cwd), cmd in RECURSIVE_READ_COMMANDS))
 
 
+# cd 等の成否が保証されない区切りで，移動先が無いときに併せて判定する cwd の候補数の上限
+MAX_BASH_LOCATION_STATES = 8
+# 新しいリスト（&& / || でつながらない一続きのコマンド）が始まる直前の区切り
+BASH_LIST_START_SEPS = {None, ";", "\n", "&", ";;", "(", "`"}
+BASH_PIPE_SEPS = {"|", "|&"}
+
+
 def analyze_bash(command: str, cwd: str | None, findings: Findings, depth: int = 0) -> None:
-    """Bash コマンドを解析して findings に書き込み・読み取りを追加する."""
+    """Bash コマンドを解析して findings に書き込み・読み取りを追加する.
+
+    cd / pushd / popd の追跡は (cwd, cd - の移動先, ディレクトリスタック) の状態で持つ．
+    - パイプの各側の cd はサブシェルで動くので後続に反映しない
+    - & で終わるリスト（&& / || でつながった一続き）はバックグラウンドのサブシェルで動くので，
+      その後ろはリストの開始時点の状態に戻す
+    - && 以外（; || 改行 & 等）が続く cd は成功が保証されないので，移動先がフック実行時点で既存の
+      ディレクトリでなければ，移動前の状態も候補に残して後続を両方で判定する（移動先が変数等で
+      解決できないときは候補に残さない）．ただし `cd X || exit [N]`・`cd X || return [N]` の形は，
+      cd が失敗すると後続を実行しないので && と同じく移動後の状態だけを残す
+    - 候補は MAX_BASH_LOCATION_STATES 個まで．候補は「移動前の状態，移動後の状態」の順に並べるので，
+      先頭は失敗しうる cd がすべて失敗した状態，末尾はすべて成功した状態になる．上限を超えたら
+      先頭から (上限 - 1) 個と末尾の 1 個を残し，この 2 つ（一番起こりそうな状態）は必ず判定する
+    """
     if depth > 3:
         return
     tokens = tokenize_bash(command)
-    dir_stack: list = []
+    # 状態: (cwd, cd - / pushd - の移動先, ディレクトリスタック)．コマンド開始時点の OLDPWD は分からない
+    states: list = [(cwd, UNKNOWN, ())]
+    list_start = states
     subshell_stack: list = []
-    previous_cwd = UNKNOWN  # cd - / pushd - の移動先（コマンド開始時点の OLDPWD は分からない）
-    for segment in split_segments(tokens):
+    items = split_segments_with_seps(tokens)
+    for index, (segment, sep_before, sep_after) in enumerate(items):
+        if sep_before in BASH_LIST_START_SEPS:
+            list_start = states
         if segment == "open":
-            subshell_stack.append((cwd, previous_cwd))
+            subshell_stack.append((states, list_start))
             continue
         if segment == "close":
             if subshell_stack:
-                cwd, previous_cwd = subshell_stack.pop()
-            continue
-        words: list = []
-        heredoc_bodies: list = []
-        herestrings: list = []
-        idx = 0
-        while idx < len(segment):
-            kind, text, _ = segment[idx]
-            if kind == "redir":
-                target = segment[idx + 1][1] if idx + 1 < len(segment) and segment[idx + 1][0] == "word" else None
-                idx += 2 if target is not None else 1
-                if target is None:
-                    continue
-                if text in ("<<", "<<-"):
-                    continue  # 区切り語
-                if text == "<<<":
-                    herestrings.append(target)
-                    continue
-                if text in (">&", "<&") and (target.isdigit() or target == "-"):
-                    continue  # ファイルディスクリプタの複製
-                expansions = expand_braces(target)
-                variants = [target] + [v for v in (expansions or []) if v != target]
-                if text == "<":
-                    findings.reads += [("<", target, resolve_path(v, cwd), False) for v in variants]
-                else:
-                    # >> / &>> は追記，<> は切り詰めずに開くので新規作成扱い．> / >| / &> は上書き
-                    op_kind = CREATE if text in (">>", "&>>", "<>") else OVERWRITE
-                    if expansions is None and op_kind != CREATE:
-                        findings.unexpandable.append((text, target))
-                    for variant in variants:
-                        # 元の文字列を残す（波括弧を含むパスはメモのフォルダで許可しないため）
-                        findings.writes += [(text, target, e[2], e[3])
-                                            for e in path_entries(text, variant, cwd, "bash", op_kind)]
-                continue
-            if kind == "heredoc":
-                if text:
-                    heredoc_bodies.append(text)
-                    if not segment[idx][2]:
-                        # クォート無し区切りの本文は展開されるので，中のコマンド置換を解析する
-                        for body in scan_expandable(text, 0, "bash", None)[1]:
-                            analyze_bash(body, cwd, findings, depth + 1)
-                idx += 1
-                continue
-            if kind == "subst":
-                analyze_bash(text, cwd, findings, depth + 1)
-                idx += 1
-                continue
-            words.append(text)
-            idx += 1
-        argv = strip_bash_prefixes(words)
-        if not argv:
-            continue
-        cmd = command_basename(argv[0])
-        args = argv[1:]
+                states, list_start = subshell_stack.pop()
+        else:
+            in_pipeline = sep_before in BASH_PIPE_SEPS or sep_after in BASH_PIPE_SEPS
+            # 後続が実行されるのは cd が成功したときだけか（&& が続く，または || exit / || return が続く）
+            success_only = sep_after == "&&" or (
+                sep_after == "||" and is_bash_exit_segment(items[index + 1] if index + 1 < len(items) else None))
+            next_states: list = []
+            for state in states:
+                next_states += analyze_bash_segment(segment, state, success_only, in_pipeline, findings, depth)
+            states = []
+            for state in next_states:
+                if state not in states:
+                    states.append(state)
+            if len(states) > MAX_BASH_LOCATION_STATES:
+                # すべて失敗した状態（先頭）とすべて成功した状態（末尾）は残す
+                states = states[:MAX_BASH_LOCATION_STATES - 1] + [states[-1]]
+        if sep_after == "&":
+            states = list_start
 
-        # 引数はすべて読み取り（禁止リスト判定用）として記録する
-        for a in args:
-            record_bash_arg_reads(cmd, a, cwd, findings)
 
-        # cd / pushd / popd の追跡
-        if cmd in ("cd", "pushd", "popd"):
-            if cmd == "popd":
-                previous_cwd = cwd
-                cwd = dir_stack.pop() if dir_stack else UNKNOWN
+def is_bash_exit_segment(item) -> bool:
+    """split_segments_with_seps の要素 item が `exit [N]` / `return [N]` だけの単純コマンドなら True.
+
+    パイプの中の exit はサブシェルで動き，後続を止めないので False とする．
+    """
+    if item is None:
+        return False
+    segment, _, sep_after = item
+    if not isinstance(segment, list) or sep_after in BASH_PIPE_SEPS:
+        return False
+    if any(tok[0] != "word" for tok in segment):
+        return False
+    words = [tok[1] for tok in segment]
+    return words[0] in ("exit", "return") and len(words) <= 2
+
+
+def analyze_bash_segment(segment: list, state: tuple, success_only: bool, in_pipeline: bool, findings: Findings,
+                         depth: int) -> list:
+    """Bash の単純コマンド 1 つを状態 state で解析し，後続のコマンドに引き継ぐ状態のリストを返す.
+
+    success_only は，後続のコマンドがこのコマンドの成功時にしか実行されない（&& や || exit が続く）こと．
+    移動先の無い cd では [移動前の状態, 移動後の状態] の順で返す（analyze_bash の候補の並び順の前提）．
+    """
+    cwd, previous_cwd, dir_stack = state
+    words: list = []
+    heredoc_bodies: list = []
+    herestrings: list = []
+    idx = 0
+    while idx < len(segment):
+        kind, text, _ = segment[idx]
+        if kind == "redir":
+            target = segment[idx + 1][1] if idx + 1 < len(segment) and segment[idx + 1][0] == "word" else None
+            idx += 2 if target is not None else 1
+            if target is None:
                 continue
-            dest = [a for a in args if not (a.startswith("-") and a != "-")]
-            if not dest:
-                new_cwd = home_dir()
-            elif dest[0] == "-":
-                # pushd - は cd - と同じ場所へ移動する．pushd -n はディレクトリを移動しないので追跡しない
-                new_cwd = previous_cwd if cmd == "cd" or "-n" not in args else UNKNOWN
+            if text in ("<<", "<<-"):
+                continue  # 区切り語
+            if text == "<<<":
+                herestrings.append(target)
+                continue
+            if text in (">&", "<&") and (target.isdigit() or target == "-"):
+                continue  # ファイルディスクリプタの複製
+            expansions = expand_braces(target)
+            variants = [target] + [v for v in (expansions or []) if v != target]
+            if text == "<":
+                findings.reads += [("<", target, resolve_path(v, cwd), False) for v in variants]
             else:
-                findings.note_location_change(dest[0])
-                new_cwd = resolve_path(dest[0], cwd)
-                if new_cwd == SPECIAL:
-                    new_cwd = UNKNOWN
-            if cmd == "pushd":
-                dir_stack.append(cwd)
-            previous_cwd = cwd
-            cwd = new_cwd
+                # >> / &>> は追記，<> は切り詰めずに開くので新規作成扱い．> / >| / &> は上書き
+                op_kind = CREATE if text in (">>", "&>>", "<>") else OVERWRITE
+                if expansions is None and op_kind != CREATE:
+                    findings.unexpandable.append((text, target))
+                for variant in variants:
+                    # 元の文字列を残す（波括弧を含むパスはメモのフォルダで許可しないため）
+                    findings.writes += [(text, target, e[2], e[3])
+                                        for e in path_entries(text, variant, cwd, "bash", op_kind)]
             continue
+        if kind == "heredoc":
+            if text:
+                heredoc_bodies.append(text)
+                if not segment[idx][2]:
+                    # クォート無し区切りの本文は展開されるので，中のコマンド置換を解析する
+                    for body in scan_expandable(text, 0, "bash", None)[1]:
+                        analyze_bash(body, cwd, findings, depth + 1)
+            idx += 1
+            continue
+        if kind == "subst":
+            analyze_bash(text, cwd, findings, depth + 1)
+            idx += 1
+            continue
+        words.append(text)
+        idx += 1
+    argv = strip_bash_prefixes(words)
+    if not argv:
+        return [state]
+    cmd = command_basename(argv[0])
+    args = argv[1:]
 
-        literal_entries = write_targets_bash(cmd, args, cwd)
-        findings.writes += literal_entries
-        collect_brace_expansions(words, cmd, literal_entries, cwd, findings)
+    # 引数はすべて読み取り（禁止リスト判定用）として記録する
+    for a in args:
+        record_bash_arg_reads(cmd, a, cwd, findings)
 
-        analyze_inline(cmd, args, heredoc_bodies + herestrings, cwd, findings, depth, "bash")
+    # cd / pushd / popd の追跡（パイプの中の cd はサブシェルで動くので後続に反映しない）
+    if cmd in ("cd", "pushd", "popd"):
+        if in_pipeline:
+            return [state]
+        if cmd == "popd":
+            return [(dir_stack[-1] if dir_stack else UNKNOWN, cwd, dir_stack[:-1])]
+        dest = [a for a in args if not (a.startswith("-") and a != "-")]
+        if not dest:
+            new_cwd = home_dir()
+        elif dest[0] == "-":
+            # pushd - は cd - と同じ場所へ移動する．pushd -n はディレクトリを移動しないので追跡しない
+            new_cwd = previous_cwd if cmd == "cd" or "-n" not in args else UNKNOWN
+        else:
+            findings.note_location_change(dest[0])
+            new_cwd = resolve_path(dest[0], cwd)
+            if new_cwd == SPECIAL:
+                new_cwd = UNKNOWN
+        moved = (new_cwd, cwd, (dir_stack + (cwd,)) if cmd == "pushd" else dir_stack)
+        if not success_only and new_cwd is not UNKNOWN and not os.path.isdir(new_cwd):
+            # 移動先が無ければ cd は失敗して元の場所に留まるので，移動前の状態でも後続を判定する
+            return [state, moved]
+        return [moved]
+
+    literal_entries = write_targets_bash(cmd, args, cwd)
+    findings.writes += literal_entries
+    collect_brace_expansions(words, cmd, literal_entries, cwd, findings)
+
+    analyze_inline(cmd, args, heredoc_bodies + herestrings, cwd, findings, depth, "bash")
+    return [state]
 
 
 def collect_brace_expansions(words: list, cmd: str, literal_entries: list, cwd: str | None, findings: Findings) -> None:

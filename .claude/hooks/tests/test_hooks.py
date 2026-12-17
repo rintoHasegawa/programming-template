@@ -5976,5 +5976,282 @@ class TestRestrictCommandSubstitution(RestrictSandboxMixin, unittest.TestCase):
                 self.assertEqual(self.decision(result), expected)
 
 
+class TestRestrictBundledTargetDir(RestrictSandboxMixin, unittest.TestCase):
+    """Issue #101: cp・mv・ln・install の短いオプションの束の中の -t を書き込み先として読むこと."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        with open(os.path.join(self.repo, "fresh.txt"), "w", encoding="utf-8") as fh:
+            fh.write("x")  # リポジトリ外の dir/ に同名のファイルが無いコピー元
+
+    def test_bundled_t_overwriting_outside_existing_denied(self):
+        """dir/file.txt が既存なので，束ねた -t で dir に file.txt を書き込むと上書きになる."""
+        d = _fwd(os.path.join(self.out, "dir"))
+        cases = [
+            f'cp -rt "{d}" file.txt', f'cp -rt"{d}" file.txt', f'mv -vt "{d}" file.txt', f'mv -ft "{d}" file.txt',
+            f'ln -sft "{d}" file.txt', f'install -Dt "{d}" file.txt', f'cp -a -vt "{d}" file.txt',
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_bundled_t_moving_outside_source_denied(self):
+        """mv -vt DIR SRC の SRC がリポジトリ外なら移動元（削除）として拒否する."""
+        src = _fwd(os.path.join(self.out, "other"))
+        for cmd in (f'mv -vt sub "{src}"', f'mv -ft sub "{src}"', f'mv -fvt sub "{_fwd(self.existing)}"'):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_bundled_t_creating_outside_allowed(self):
+        """書き込み先に同名のファイルが無ければ新規作成なので許可する（束の -t の値を書き込み先ディレクトリとして読む）."""
+        d = _fwd(os.path.join(self.out, "dir"))
+        for cmd in (f'cp -rt "{d}" fresh.txt', f'install -Dt "{d}" fresh.txt', f'ln -st "{d}" fresh.txt'):
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_bundled_t_inside_repo_allowed(self):
+        for cmd in ("cp -rt build src", "cp -rt sub file.txt", "mv -vt sub fresh.txt", "ln -sft sub file.txt",
+                    "install -Dt build/bin file.txt", "cp -r src dst"):
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+
+class TestRestrictNoClobberOrder(RestrictSandboxMixin, unittest.TestCase):
+    """Issue #101: cp・mv の -n は，後ろに -f・--force・-i・--interactive が無いときだけ上書きしないとみなす."""
+
+    def test_no_clobber_overridden_later_denied(self):
+        ex = _fwd(self.existing)
+        for opts in ("-nf", "-n -f", "-n --force", "-n -i", "-n --interactive", "--no-clobber -f", "-vnf"):
+            for cmd_name in ("mv", "cp"):
+                cmd = f'{cmd_name} {opts} file.txt "{ex}"'
+                with self.subTest(cmd):
+                    self.assertDenied(self.bash(cmd), cmd)
+
+    def test_no_clobber_effective_allowed(self):
+        ex = _fwd(self.existing)
+        for opts in ("-n", "-fn", "-f -n", "-i -n", "--force --no-clobber", "-vn"):
+            for cmd_name in ("mv", "cp"):
+                cmd = f'{cmd_name} {opts} file.txt "{ex}"'
+                with self.subTest(cmd):
+                    self.assertAllowed(self.bash(cmd), cmd)
+        self.assertAllowed(self.bash("mv -n a b"))
+
+
+class TestRestrictPrefixOptionValues(RestrictSandboxMixin, unittest.TestCase):
+    """Issue #101: 前置コマンドの値を取るオプションの値を本体のコマンドと見なさないこと."""
+
+    PREFIXES = [
+        "timeout -k 5 10", "timeout --kill-after 5 10", "timeout -s KILL 10", "nice -n 10", "nice -n10",
+        "env -u FOO", "env --unset FOO", "exec -a x", "sudo -u root", "sudo -Eu root", "sudo -E -u root",
+        "sudo --user root", "doas -u root", "ionice -c 3", "ionice -c 2 -n 7", "stdbuf -o L", "stdbuf -o L -e 0",
+        "time -f %e", "nice -n 10 timeout -k 5 10",
+    ]
+
+    def test_prefixed_outside_delete_denied(self):
+        d = _fwd(os.path.join(self.out, "other"))
+        for prefix in self.PREFIXES:
+            cmd = f'{prefix} rm -rf "{d}"'
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_prefixed_outside_overwrite_denied(self):
+        ex = _fwd(self.existing)
+        for prefix in ("timeout -k 5 10", "sudo -u root", "nice -n 10"):
+            cmd = f'{prefix} cp file.txt "{ex}"'
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_env_split_string_denied(self):
+        d = _fwd(os.path.join(self.out, "other"))
+        for cmd in (f"env -S 'rm -rf {d}'", f"env -S'rm -rf {d}'", f"env --split-string='rm -rf {d}'",
+                    f"env -u FOO -S 'rm -rf {d}'"):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_prefixed_inside_repo_delete_allowed(self):
+        for prefix in self.PREFIXES:
+            cmd = f"{prefix} rm -rf build"
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+        self.assertAllowed(self.bash("env -S 'rm -rf build'"))
+
+    def test_ordinary_prefixed_commands_allowed(self):
+        cases = [
+            "nice -n 10 make", "timeout -k 5 10 npm test", "sudo -E -u root apt-get install -y foo", "time -p make",
+            "env -u FOO npm test", "exec -a x python app.py", "ionice -c 3 make", "stdbuf -o L tail -f log.txt",
+            "ls | xargs -I {} rm -rf {}", "find . -name '*.pyc' | xargs -n 50 rm -f", "ls | xargs -I{} cp {} build/",
+            "rsync -avze ssh src host:dst", "rsync -avz -e ssh src host:dst",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+
+class TestRestrictCdTrackingBySeparator(RestrictSandboxMixin, unittest.TestCase):
+    """Issue #101: Bash の cd / pushd / popd を区切り記号に合わせて追跡すること.
+
+    sandbox の repo/ と outside/ は同じ親の下にあるので，repo から見た ../outside/other はリポジトリ外，
+    repo/sub から見た ../outside/other は repo/outside/other（リポジトリ内）になる．
+    """
+
+    def test_failed_cd_keeps_previous_location_denied(self):
+        out = _fwd(self.out)
+        cases = [
+            f'cd "{out}"; cd __no_such_dir__; rm -rf *',
+            f'cd "{out}"; cd __no_such_dir__ || true; rm -rf *',
+            f'cd "{out}"\ncd __no_such_dir__\nrm -rf *',
+            "cd __no_such_dir__; rm -rf ../foo",
+            "cd __no_such_dir__ || true; rm -rf ../outside/other",
+            "cd __no_such_dir__; cd __also_missing__; rm -rf ../outside/other",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_cd_or_exit_judged_at_destination_only(self):
+        """`cd X || exit [N]`・`|| return [N]` の後は && と同じく移動後の場所だけで判定する.
+
+        cd が失敗すると後続を実行しないので，移動先が無くても移動前の場所（repo．../dist はリポジトリ外）では判定しない．
+        """
+        cases = [
+            "cd __no_such_dir__ || exit 1; rm -rf ../dist",
+            "cd __no_such_dir__ || exit; rm -rf ../dist",
+            "cd __no_such_dir__ || return 2; rm -rf ../dist",
+            "cd __no_such_dir__ || return; rm -rf ../dist",
+            "cd __no_such_dir__ || exit 1\nrm -rf ../dist",
+            "cd __no_such_dir__ || return\nrm -rf ../dist",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_cd_or_non_exit_keeps_previous_location_denied(self):
+        """|| の後が exit / return だけの単純コマンドでなければ，cd の失敗後も後続が動くので移動前の場所でも判定する."""
+        cases = [
+            "cd __no_such_dir__ || true; rm -rf ../dist",
+            "cd __no_such_dir__ || echo exit; rm -rf ../dist",
+            # パイプの中の exit はサブシェルで動き，後続を止めない
+            "cd __no_such_dir__ || exit 1 | cat; rm -rf ../dist",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_background_cd_not_applied_denied(self):
+        out = _fwd(self.out)
+        for cmd in (f'cd "{out}"; cd dir & rm -rf *', "cd sub & rm -rf ../outside/other",
+                    "cd sub && cd .. & rm -rf ../outside/other", "pushd sub & rm -rf ../outside/other"):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_pipeline_cd_not_applied_denied(self):
+        for cmd in ("cd sub | true; rm -rf ../outside/other", "true | cd sub; rm -rf ../outside/other",
+                    "cd sub |& cat; rm -rf ../outside/other"):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_existing_destination_allowed(self):
+        """移動先が既存のディレクトリなら移動先だけで判定する（リポジトリ内で完結する普通の書き方を止めない）."""
+        cases = [
+            "cd sub; rm -rf ../dist", "cd sub && rm -rf ../dist", "cd sub || exit 1; rm -rf ../dist",
+            "cd sub\nrm -rf ../dist", "cd sub; cd ..; rm -rf dist", "pushd sub; rm -rf ../dist; popd",
+            "cd sub & rm -rf build", "cd sub | true; rm -rf build", "cd sub && rm -rf ../outside/other",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_existing_destination_outside_still_denied(self):
+        out = _fwd(self.out)
+        for cmd in (f'cd "{out}"; rm -rf other', f'cd "{out}" || exit 1; rm -rf other',
+                    f'cd "{out}" && rm -rf other'):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_subshell_restores_directory_stack(self):
+        """サブシェルの中の pushd / popd は，サブシェルを抜けるとディレクトリスタックごと元に戻る."""
+        out = _fwd(self.out)
+        # 実際は popd で repo に戻るので ../outside/other はリポジトリ外
+        self.assertDenied(self.bash(f'pushd sub; (pushd "{out}"); popd; rm -rf ../outside/other'))
+        # 実際は popd で repo に戻るので build はリポジトリ内
+        self.assertAllowed(self.bash(f'pushd "{out}"; (pushd sub); popd; rm -rf build'))
+        self.assertAllowed(self.bash(f'(pushd "{out}" && popd); rm -rf build'))
+        self.assertDenied(self.bash(f'(pushd "{out}"; rm -rf other); rm -rf build'))
+
+    def test_via_main(self):
+        env = dict(os.environ, CLAUDE_PROJECT_DIR=self.repo)
+        out = _fwd(self.out)
+        cases = [
+            ("Bash", f'cd "{out}"; cd __no_such_dir__; rm -rf *', "deny"),
+            ("Bash", "cd sub | true; rm -rf ../outside/other", "deny"),
+            ("Monitor", f'timeout -k 5 10 rm -rf "{out}/other"', "deny"),
+            ("Bash", f'cp -rt "{out}/dir" file.txt', "deny"),
+            ("Bash", f'mv -nf file.txt "{out}/existing.txt"', "deny"),
+            ("Bash", "cd sub; rm -rf ../dist", None),
+            ("Bash", "nice -n 10 make", None),
+        ]
+        for tool, cmd, expected in cases:
+            with self.subTest(tool=tool, cmd=cmd):
+                result = self.run_main({"tool_name": tool, "cwd": self.repo, "tool_input": {"command": cmd}}, env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.decision(result), expected)
+
+
+class TestRestrictCdTrackingLimits(RestrictSandboxMixin, unittest.TestCase):
+    """Issue #101: docstring・GUIDE_01 の「限界」に記録した cd 追跡の挙動を固定する."""
+
+    def test_cd_after_and_and_is_assumed_to_run(self):
+        """&& の cd は成功したものとして追跡するので，false && cd x; は x が既存なら見逃す（限界）."""
+        self.assertAllowed(self.bash("false && cd sub; rm -rf ../outside/other"))
+        # x が無ければ ; が続く cd として移動前の場所でも判定する
+        self.assertDenied(self.bash("false && cd __no_such_dir__; rm -rf ../outside/other"))
+
+    def test_unresolvable_destination_not_double_checked(self):
+        """移動先が変数等で解決できない cd は，移動前の場所での判定を併せて行わない（限界）."""
+        self.assertAllowed(self.bash("cd $SOMEWHERE; rm -rf ../outside/other"))
+
+    def test_directory_created_in_same_command_is_double_checked(self):
+        """mkdir x; cd x; ... は x がフック実行時点で無いので移動前の場所でも判定し，拒否されうる（限界）."""
+        self.assertDenied(self.bash("mkdir newdir; cd newdir; rm -rf ../outside/other"))
+        self.assertAllowed(self.bash("mkdir newdir && cd newdir && rm -rf ../outside/other"))
+
+    def test_prefix_chdir_not_tracked(self):
+        """env -C・sudo -D 等の前置コマンドによる作業ディレクトリの変更は追跡しない（限界）."""
+        out = _fwd(self.out)
+        self.assertAllowed(self.bash(f'env -C "{out}" rm -rf other'))
+        self.assertAllowed(self.bash(f'sudo -D "{out}" rm -rf other'))
+
+    def test_many_failed_cds_do_not_break(self):
+        """候補の状態が上限（8 個）を超える書き方でも，移動先が無い cd がすべて失敗した場所（実際の場所）での判定は残る.
+
+        移動先がフック実行時点で存在しない cd は失敗するので，実際の作業ディレクトリは移動前の場所のまま．
+        上限で候補を落とすときも，この場所を落とすと cd を並べるだけで判定を逃れられる．
+        """
+        for count in (3, 4, 12):
+            cmd = "; ".join(f"cd __missing_{i}__" for i in range(count)) + "; rm -rf ../outside/other"
+            with self.subTest(count=count):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_many_failed_cds_keep_all_succeeded_location(self):
+        """候補の状態が上限を超えても，移動先が無い cd がすべて成功した場所での判定は残る.
+
+        最初に outside/ 配下の存在しない場所へ cd し，続けて存在しない相対パスへ cd を並べる．
+        候補は「移動前，移動後」の順に並ぶので，先頭側は repo 起点（最初の cd が失敗した場合）で埋まり，
+        outside 起点の場所のうち残るのは末尾の「すべて成功した場所」だけになる．相対パス other は
+        repo 起点ではリポジトリ内，すべて成功した場所ではリポジトリ外なので，この場所を落とすと見逃す．
+        """
+        out = _fwd(self.out)
+        for count in (1, 2, 3, 5, 12):
+            cds = "; ".join(f"cd __missing_{i}__" for i in range(count))
+            cmd = f'cd "{out}/__missing_root__"; {cds}; rm -rf other'
+            with self.subTest(count=count):
+                self.assertDenied(self.bash(cmd), cmd)
+        # 対照: 削除対象がどの場所から見てもリポジトリ内なら許可する（cd を並べただけでは拒否しない）
+        repo = _fwd(self.repo)
+        cds = "; ".join(f"cd __missing_{i}__" for i in range(12))
+        cmd = f'cd "{out}/__missing_root__"; {cds}; rm -rf "{repo}/build"'
+        self.assertAllowed(self.bash(cmd), cmd)
+
+
 if __name__ == "__main__":
     unittest.main()
