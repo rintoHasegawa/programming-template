@@ -1481,6 +1481,10 @@ def _restrict_matcher_tools() -> set:
 class TestRestrictTargetToolsConsistency(unittest.TestCase):
     """フックが判定するツールと，フックを呼ぶ matcher・GUIDE_01 の対象ツール一覧がずれないこと."""
 
+    # 期待する集合は仕様（どのツールをどう判定するか）を独立に書いたリテラルとして持ち，
+    # フックの定数（restrict_repo_access.SHELL_TOOLS 等）を参照しない．参照すると，フックの一覧が
+    # 誤っていてもテストの期待も同じだけずれて検出できなくなる．二重に持つことによるずれは
+    # test_hook_shell_tools_include_monitor（フックの定数との一致検査）で検出する
     READ_ONLY_TOOLS = {"Read", "Glob", "Grep"}
     SHELL_TOOLS = {"Bash", "PowerShell", "Monitor"}
 
