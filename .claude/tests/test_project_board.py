@@ -251,8 +251,11 @@ class TestRequiredScopes(unittest.TestCase):
         """他の skill・agent・GUIDE が `project` スコープを無条件に案内していない."""
         allowed = {os.path.normcase(p) for p in (TASK_REFERENCE, TASK_CREATE, TASK_START, TASK_HANDOFF, GUIDE_03)}
         roots = [os.path.join(REPO_ROOT, ".claude"), os.path.join(REPO_ROOT, "docs")]
+        # 別作業のワークツリー（.gitignore 対象．中身は別ブランチの古い版の可能性がある）は読まない
+        worktrees = os.path.normcase(os.path.join(REPO_ROOT, ".claude", "worktrees"))
         for root in roots:
-            for dirpath, _, files in os.walk(root):
+            for dirpath, dirs, files in os.walk(root):
+                dirs[:] = [d for d in dirs if os.path.normcase(os.path.join(dirpath, d)) != worktrees]
                 if os.path.normcase(TESTS_DIR) in os.path.normcase(dirpath):
                     continue
                 for name in files:
