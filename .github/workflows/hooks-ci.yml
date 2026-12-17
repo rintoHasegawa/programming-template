@@ -9,11 +9,23 @@ on:
     paths:
       - ".claude/hooks/**"
       - ".claude/settings.json"
+      # テスト（.claude/hooks/tests/test_hooks.py）が内容を読んで検査するファイル．変えたら追加する
+      - ".claude/skills/setup/SKILL.md"
+      - ".claude/skills/set-mode/SKILL.md"
+      - ".claude/skills/sync-template/reference.md"
+      - ".claude/rules/hooks-cross-platform.md"
+      - "docs/01_GUIDE/GUIDE_01_*.md"
       - ".github/workflows/hooks-ci.yml"
   pull_request:
     paths:
       - ".claude/hooks/**"
       - ".claude/settings.json"
+      # テスト（.claude/hooks/tests/test_hooks.py）が内容を読んで検査するファイル．変えたら追加する
+      - ".claude/skills/setup/SKILL.md"
+      - ".claude/skills/set-mode/SKILL.md"
+      - ".claude/skills/sync-template/reference.md"
+      - ".claude/rules/hooks-cross-platform.md"
+      - "docs/01_GUIDE/GUIDE_01_*.md"
       - ".github/workflows/hooks-ci.yml"
   workflow_dispatch:
 

@@ -338,7 +338,7 @@ class TestSettingsJson(unittest.TestCase):
         self.assertEqual(len(entries), 1)
         event, matcher = entries[0]
         self.assertEqual(event, "PreToolUse")
-        for tool in ("Read", "Write", "Edit", "Glob", "Grep", "Bash"):
+        for tool in ("Read", "Write", "Edit", "Glob", "Grep", "Bash", "Monitor"):
             self.assertIn(tool, matcher.split("|"))
 
     def test_notify_three_hooks_use_wrapper_without_fail_closed(self):
@@ -435,6 +435,78 @@ class TestSettingsJson(unittest.TestCase):
         self.assertIn('bash "$CLAUDE_PROJECT_DIR/.claude/hooks/check_sync.sh"', text)
 
 
+class TestHooksCiPaths(unittest.TestCase):
+    """テストが内容を読むリポジトリ内のファイルを変えたときも hooks-ci.yml が 3 OS で走ること（Issue #89）."""
+
+    WORKFLOW = os.path.join(REPO_ROOT, ".github", "workflows", "hooks-ci.yml")
+
+    @staticmethod
+    def glob_to_regex(pattern: str):
+        """GitHub Actions の paths の書き方（** は / をまたぐ，* はまたがない）を正規表現にする."""
+        out = ""
+        i = 0
+        while i < len(pattern):
+            if pattern.startswith("**", i):
+                out += ".*"
+                i += 2
+            elif pattern[i] == "*":
+                out += "[^/]*"
+                i += 1
+            else:
+                out += re.escape(pattern[i])
+                i += 1
+        return re.compile(out + r"\Z")
+
+    def paths_by_event(self) -> dict:
+        """on: の各イベントの paths（YAML パーサが標準ライブラリに無いので行単位で読む）."""
+        result = {}
+        event = None
+        in_paths = False
+        with open(self.WORKFLOW, encoding="utf-8") as f:
+            for line in f:
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                indent = len(line) - len(line.lstrip(" "))
+                if indent == 2 and stripped.endswith(":"):
+                    event, in_paths = stripped[:-1], False
+                elif indent == 4 and event:
+                    in_paths = stripped == "paths:"
+                    if in_paths:
+                        result[event] = []
+                elif indent == 6 and in_paths and stripped.startswith("- "):
+                    result[event].append(stripped[2:].strip().strip("\"'"))
+                elif indent == 0:
+                    event, in_paths = None, False
+        return result
+
+    def read_files(self) -> list:
+        guide_dir = os.path.join(REPO_ROOT, "docs", "01_GUIDE")
+        guides = [n for n in os.listdir(guide_dir) if n.startswith("GUIDE_01_")]
+        return [
+            ".claude/settings.json",
+            ".claude/hooks/restrict_repo_access.py",
+            ".claude/hooks/check_sync.sh",
+            ".claude/skills/setup/SKILL.md",
+            ".claude/skills/set-mode/SKILL.md",
+            ".claude/skills/sync-template/reference.md",
+            ".claude/rules/hooks-cross-platform.md",
+            "docs/01_GUIDE/" + guides[0],
+        ]
+
+    def test_files_read_by_tests_trigger_workflow(self):
+        if not os.path.isfile(self.WORKFLOW):
+            self.skipTest("hooks-ci.yml はテンプレートリポジトリにだけ置く")
+        paths = self.paths_by_event()
+        self.assertEqual(set(paths), {"push", "pull_request"}, paths)
+        for event, patterns in paths.items():
+            regexes = [self.glob_to_regex(p) for p in patterns]
+            for rel in self.read_files():
+                with self.subTest(event=event, file=rel):
+                    self.assertTrue(os.path.isfile(os.path.join(REPO_ROOT, rel)), rel)
+                    self.assertTrue(any(r.match(rel) for r in regexes), (rel, patterns))
+
+
 def run_settings_command(cmd: str, data: dict, project_dir: str, cwd: str) -> subprocess.CompletedProcess:
     """settings.json のフックコマンドを Claude Code と同じく bash -c で起動する（ntfy には送らない）."""
     env = dict(os.environ)
@@ -497,6 +569,21 @@ class TestSettingsCommandFromOtherCwd(TempDirMixin, unittest.TestCase):
                 result = self.run_settings_command("restrict_repo_access.py", data, cwd)
                 self.assertNotEqual(result.returncode, 127, result.stderr)
                 self.assertTrue(TestRestrictViaWrapper.is_blocked(result), (result.returncode, result.stdout, result.stderr))
+
+    def test_restrict_hook_judges_monitor_from_settings_command(self):
+        """Issue #87: settings.json のコマンドのまま起動しても Monitor のリポジトリ外の削除を拒否する."""
+        outside_dir = os.path.dirname(REPO_ROOT).replace("\\", "/")
+        for label, cwd in self.other_cwds():
+            with self.subTest(cwd=label, op="rm outside"):
+                data = {"tool_name": "Monitor", "tool_input": {"command": f'rm -rf "{outside_dir}/foo"'}, "cwd": cwd}
+                result = self.run_settings_command("restrict_repo_access.py", data, cwd)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(permission_decision(result), "deny")
+            with self.subTest(cwd=label, op="ws only"):
+                data = {"tool_name": "Monitor", "tool_input": {"ws": "wss://example.invalid/stream"}, "cwd": cwd}
+                result = self.run_settings_command("restrict_repo_access.py", data, cwd)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(TestRestrictViaWrapper.is_blocked(result), result.stdout)
 
     def test_notify_hook_found_from_other_cwd(self):
         for label, cwd in self.other_cwds():
@@ -619,12 +706,22 @@ class TestRestrictViaWrapper(TempDirMixin, unittest.TestCase):
                 result = self.run_hook(data, env)
                 self.assertTrue(self.is_blocked(result), (result.returncode, result.stdout, result.stderr))
 
+    def test_blocks_destructive_monitor_outside_repo(self):
+        """Issue #87: Monitor のコマンドも Bash と同じくラッパー経由で拒否される."""
+        outside_dir = os.path.dirname(REPO_ROOT).replace("\\", "/")
+        data = {"tool_name": "Monitor", "tool_input": {"command": f'rm -rf "{outside_dir}/foo"'}, "cwd": REPO_ROOT}
+        for label, env in self.envs():
+            with self.subTest(env=label):
+                result = self.run_hook(data, env)
+                self.assertTrue(self.is_blocked(result), (result.returncode, result.stdout, result.stderr))
+
     def test_allows_inside_repo(self):
         cases = [
             {"tool_name": "Read", "tool_input": {"file_path": self.INSIDE}, "cwd": REPO_ROOT},
             {"tool_name": "Edit", "tool_input": {"file_path": os.path.join(REPO_ROOT, "docs", "x.md")}, "cwd": REPO_ROOT},
             {"tool_name": "Grep", "tool_input": {"pattern": "x"}, "cwd": REPO_ROOT},
             {"tool_name": "Bash", "tool_input": {"command": "rm -rf ./build"}, "cwd": REPO_ROOT},
+            {"tool_name": "Monitor", "tool_input": {"command": "rm -rf ./build"}, "cwd": REPO_ROOT},
         ]
         for label, env in self.envs():
             for data in cases:
@@ -1354,7 +1451,8 @@ class TestRestrictFileTools(RestrictSandboxMixin, unittest.TestCase):
         matchers = [g.get("matcher", "") for g in settings["hooks"]["PreToolUse"]
                     if any("restrict_repo_access.py" in h.get("command", "") for h in g.get("hooks", []))]
         self.assertEqual(len(matchers), 1)
-        for tool in ("Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Glob", "Grep", "Bash", "PowerShell"):
+        for tool in ("Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Glob", "Grep", "Bash", "PowerShell",
+                     "Monitor"):
             self.assertIn(tool, matchers[0].split("|"))
 
     def test_multiedit_outside_always_denied(self):
@@ -1384,12 +1482,16 @@ class TestRestrictTargetToolsConsistency(unittest.TestCase):
     """フックが判定するツールと，フックを呼ぶ matcher・GUIDE_01 の対象ツール一覧がずれないこと."""
 
     READ_ONLY_TOOLS = {"Read", "Glob", "Grep"}
-    SHELL_TOOLS = {"Bash", "PowerShell"}
+    SHELL_TOOLS = {"Bash", "PowerShell", "Monitor"}
 
     @classmethod
     def setUpClass(cls) -> None:
         cls.rra = _load_restrict()
         cls.judged = set(cls.rra.WRITE_TOOL_PATH_KEYS) | cls.READ_ONLY_TOOLS | cls.SHELL_TOOLS
+
+    def test_hook_shell_tools_include_monitor(self):
+        """Issue #87: Monitor のコマンドも Bash / PowerShell と同じくコマンドとして判定する."""
+        self.assertEqual(set(self.rra.SHELL_TOOLS), self.SHELL_TOOLS)
 
     def test_judged_tools_include_multiedit(self):
         self.assertIn("MultiEdit", self.rra.WRITE_TOOL_PATH_KEYS)
@@ -4426,8 +4528,8 @@ class TestHookInvalidValueType(HookIOMixin, unittest.TestCase):
     """判定の対象の値（コマンド・書き込み先のパス）が文字列でなければ拒否する."""
 
     INVALID_REASON = "型が不正"
-    TARGETS = (("Bash", "command"), ("PowerShell", "command"), ("Write", "file_path"), ("Edit", "file_path"),
-               ("MultiEdit", "file_path"), ("NotebookEdit", "notebook_path"))
+    TARGETS = (("Bash", "command"), ("PowerShell", "command"), ("Monitor", "command"), ("Write", "file_path"),
+               ("Edit", "file_path"), ("MultiEdit", "file_path"), ("NotebookEdit", "notebook_path"))
 
     def outside_marker(self) -> str:
         return os.path.join(self.out, "zz_marker_in_list")
@@ -4711,7 +4813,8 @@ class TestHookNulCommand(HookIOMixin, unittest.TestCase):
         return (("Bash", "rm /tmp/a\0b"), ("Bash", "rm ./a\0b"), ("Bash", f"rm {outside}/zz/a\0b"),
                 ("Bash", "echo a\0b"), ("PowerShell", "Remove-Item ./a\0b"), ("PowerShell", "Write-Output a\0b"),
                 ("Bash", "\0"), ("Bash", "\0echo a"), ("Bash", "echo a\0"), ("Bash", "rm ./a\0"),
-                ("Bash", "echo 日本語\0"), ("PowerShell", f'Remove-Item "{self.existing}\0"'))
+                ("Bash", "echo 日本語\0"), ("PowerShell", f'Remove-Item "{self.existing}\0"'),
+                ("Monitor", "tail -f ./a\0b"), ("Monitor", "\0"), ("Monitor", f"rm {outside}/zz/a\0b"))
 
     def test_denied_with_escaped_json(self):
         for tool_name, command in self.commands():
@@ -4730,8 +4833,10 @@ class TestHookNulCommand(HookIOMixin, unittest.TestCase):
                 self.assertNulDenied(self.feed_tool(tool_name, {"command": command}, self.hook_env(project_dir=False)))
 
     def test_denied_via_wrapper(self):
-        payload = self.raw({"tool_name": "Bash", "tool_input": {"command": "rm ./a\0b"}, "cwd": self.repo})
-        self.assertNulDenied(self.feed_wrapper(payload))
+        for tool_name in ("Bash", "Monitor"):
+            with self.subTest(tool_name):
+                payload = self.raw({"tool_name": tool_name, "tool_input": {"command": "rm ./a\0b"}, "cwd": self.repo})
+                self.assertNulDenied(self.feed_wrapper(payload))
 
     def test_raw_nul_byte_in_json_text_is_denied(self):
         """JSON の文字列に生の NUL は書けない（壊れた JSON）．どちらの理由でも拒否される."""
@@ -4886,6 +4991,121 @@ class TestHookNormalDecisionsViaMain(HookIOMixin, unittest.TestCase):
         self.assertHookAllows(self.feed_tool("Bash", {"command": "rm file.txt"}, **transcript))
         reason = self.assertHookDenies(self.feed_tool("Bash", {"command": f'rm "{_fwd(self.existing)}"'}, **transcript))
         self.assertNotIn(UNEXPECTED_PREFIX, reason)
+
+
+# ---------------------------------------------------------------------------
+# restrict_repo_access.py: Monitor（Issue #87）
+# ---------------------------------------------------------------------------
+class TestHookMonitor(HookIOMixin, unittest.TestCase):
+    """Monitor のコマンドは Bash と同じ判定にかける（Windows でも Git Bash で実行されるので Bash の構文で解析する）."""
+
+    def denied_commands(self):
+        ex = _fwd(self.existing)
+        other = _fwd(os.path.join(self.out, "other"))
+        return (f'rm "{ex}"', f"rm -rf {other}", f'echo x > "{ex}"', f'sed -i s/a/b/ "{ex}"',
+                f'cd "{other}" && rm -rf data', f'tail -f "{ex}" ; rm "{ex}"',
+                f"python -c \"import shutil; shutil.rmtree('{other}')\"")
+
+    def allowed_commands(self):
+        ex = _fwd(self.existing)
+        return ("rm file.txt", "rm -rf ./build", f'tail -f "{ex}"', f'cat "{ex}"', f'grep x "{ex}"',
+                f'echo x >> "{ex}"', f'echo x > "{_fwd(self.missing)}"', "tail -f /dev/null", "")
+
+    def assertSameAsBash(self, command: str, env: dict | None = None):
+        bash = self.feed_tool("Bash", {"command": command}, env)
+        monitor = self.feed_tool("Monitor", {"command": command}, env)
+        self.assertEqual((monitor.returncode, self.decision(monitor)), (bash.returncode, self.decision(bash)), command)
+        return monitor
+
+    def test_outside_delete_and_overwrite_denied(self):
+        for command in self.denied_commands():
+            with self.subTest(command):
+                reason = self.assertHookDenies(self.feed_tool("Monitor", {"command": command}), command)
+                self.assertNotIn(UNEXPECTED_PREFIX, reason)
+
+    def test_inside_repo_read_create_append_allowed(self):
+        for command in self.allowed_commands():
+            with self.subTest(command):
+                self.assertHookAllows(self.feed_tool("Monitor", {"command": command}), command)
+
+    def test_temp_dir_allowed(self):
+        tmp = tempfile.mkdtemp(prefix="hooktest_monitor_")
+        try:
+            existing = os.path.join(tmp, "e.txt")
+            with open(existing, "w") as fh:
+                fh.write("x")
+            for command in (f'rm -rf "{_fwd(tmp)}"', f'echo x > "{_fwd(existing)}"'):
+                with self.subTest(command):
+                    self.assertHookAllows(self.feed_tool("Monitor", {"command": command}), command)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_same_decision_as_bash(self):
+        for command in self.denied_commands() + self.allowed_commands():
+            with self.subTest(command):
+                self.assertSameAsBash(command)
+
+    def test_same_decision_as_bash_without_project_dir(self):
+        env = self.hook_env(project_dir=False)
+        for command in (f'rm "{_fwd(self.existing)}"', "rm file.txt"):
+            with self.subTest(command):
+                self.assertSameAsBash(command, env)
+
+    def test_relative_path_resolved_from_cwd(self):
+        sub = {"cwd": self.sub}
+        self.assertHookAllows(self.feed_tool("Monitor", {"command": "rm ../file.txt"}, **sub))
+        self.assertHookDenies(self.feed_tool("Monitor", {"command": "rm ../../outside/existing.txt"}, **sub))
+
+    def test_parsed_as_bash_not_powershell(self):
+        """Monitor のコマンドはどの OS でも Bash の構文で解析する（PowerShell の解析にはかけない）."""
+        target = os.path.join(self.out, "other")
+        powershell_only = f'Remove-Item "{target}" -Recurse'
+        self.assertHookDenies(self.feed_tool("PowerShell", {"command": powershell_only}))  # 前提の確認
+        self.assertSameAsBash(powershell_only)
+        # Bash の rm は Windows でも拒否される（PowerShell として解析すると rm は Remove-Item のエイリアスだが，
+        # どちらにしても拒否されることを確かめる）
+        self.assertHookDenies(self.feed_tool("Monitor", {"command": f'rm -rf "{_fwd(target)}"'}))
+
+    @unittest.skipUnless(os.name == "nt", "Git Bash 形式のパス（/c/...）は Windows にしか無い")
+    def test_git_bash_style_path_denied_on_windows(self):
+        drive, rest = os.path.splitdrive(self.existing)
+        git_bash = "/" + drive[0].lower() + rest.replace("\\", "/")
+        self.assertHookDenies(self.feed_tool("Monitor", {"command": f'rm "{git_bash}"'}))
+        self.assertSameAsBash(f'rm "{git_bash}"')
+
+    def test_websocket_only_input_allowed(self):
+        """command を持たない WebSocket の監視はファイルを操作しないので許可する."""
+        for tool_input in ({"ws": "wss://example.invalid/stream"},
+                           {"ws": "wss://example.invalid/stream", "description": "watch", "timeout_ms": 1000},
+                           {"ws": {"url": "wss://example.invalid"}}, {}):
+            with self.subTest(tool_input=tool_input):
+                self.assertHookAllows(self.feed_tool("Monitor", tool_input))
+
+    def test_websocket_does_not_hide_command(self):
+        """ws と command が両方あれば command を判定する."""
+        tool_input = {"ws": "wss://example.invalid/stream", "command": f'rm "{_fwd(self.existing)}"'}
+        self.assertHookDenies(self.feed_tool("Monitor", tool_input))
+
+    def test_non_string_command_denied(self):
+        marker = _fwd(os.path.join(self.out, "zz_marker_in_list"))
+        for value in (["rm", marker], ["rm -rf " + marker], 0, 123, None, False, {}):
+            with self.subTest(value=value):
+                reason = self.assertHookDenies(self.feed_tool("Monitor", {"command": value}))
+                self.assertIn("型が不正", reason)
+                self.assertNotIn("zz_marker_in_list", reason)
+
+    def test_nul_in_command_denied(self):
+        for command in ("tail -f ./a\0b", "echo a\0", f'rm "{_fwd(self.existing)}\0"'):
+            with self.subTest(command=command):
+                self.assertIn(NUL_REASON, self.assertHookDenies(self.feed_tool("Monitor", {"command": command})))
+
+    def test_deny_read_applies(self):
+        """禁止リスト（deny_read）は Monitor の読み取りにも効く（Bash と同じ）."""
+        with open(os.path.join(self.repo, ".claude", "repo-access.json"), "w", encoding="utf-8") as fh:
+            json.dump({"deny_read": [_fwd(os.path.join(self.home, ".ssh"))]}, fh)
+        command = f'tail -f "{_fwd(os.path.join(self.home, ".ssh", "id_rsa"))}"'
+        self.assertHookDenies(self.feed_tool("Bash", {"command": command}))  # 前提の確認
+        self.assertHookDenies(self.feed_tool("Monitor", {"command": command}))
 
 
 # ---------------------------------------------------------------------------
