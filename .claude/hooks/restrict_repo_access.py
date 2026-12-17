@@ -14,7 +14,9 @@
 - 上書き（> リダイレクト・cp 等の書き込み先・sed -i・Set-Content・Out-File・
   tee・dd of=・curl -o 等の保存先・Write ツール）: 書き込み先が既に存在する
   場合だけ拒否する（無ければ新規作成なので許可）
-- Edit / NotebookEdit: 既存ファイルの書き換えなので拒否する
+- Edit / MultiEdit / NotebookEdit: 既存ファイルの書き換えなので拒否する
+  （MultiEdit は旧版の Claude Code のツール．現行の公式ツール一覧には無いが，古い版で使われたときに
+  リポジトリ外の既存ファイルを書き換えられる穴にならないよう，settings.json の matcher とあわせて残している）
 - インライン実行（python -c 等）: 削除系の呼び出しがありリポジトリ外のパスを
   含む場合と，既知の上書き呼び出し（open(..., 'w') 等）の対象が既存ファイルの場合に拒否する
 - 禁止リスト（deny_read）に該当するパスは，どの操作でも拒否する（許可ゾーン・allow_write より優先）
@@ -2028,7 +2030,7 @@ def glob_base(pattern: str) -> str:
 
 
 def check_file_tool(tool_name: str, tool_input: dict, cwd: str, policy: Policy) -> str | None:
-    """Read / Write / Edit / NotebookEdit / Glob / Grep のパスを判定する."""
+    """Read / Write / Edit / MultiEdit / NotebookEdit / Glob / Grep のパスを判定する."""
     paths: list = []
     if tool_name in ("Read", "Write", "Edit", "MultiEdit"):
         paths.append(tool_input.get("file_path"))

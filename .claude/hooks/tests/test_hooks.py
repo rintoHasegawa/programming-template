@@ -979,6 +979,143 @@ class TestCheckSync(TempDirMixin, unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# check_sync.sh: fetch が成功する経路と，fetch の打ち切りコマンドの選択（Issue #78）
+# ---------------------------------------------------------------------------
+# origin はローカルの bare リポジトリ（ネットワークに出ない）．timeout は git と同じディレクトリ（/usr/bin 等）に
+# あって PATH から外せないため，PATH の先頭に偽の timeout / gtimeout を置いて差し替える．
+@unittest.skipUnless(os.path.exists(CHECK_SYNC), "check_sync.sh は team 層のため solo には無い")
+class TestCheckSyncFetchSuccess(TempDirMixin, unittest.TestCase):
+    BRANCH = "work"
+    GIT_ID = ["-c", "user.name=hooktest", "-c", "user.email=hooktest@example.com", "-c", "commit.gpgsign=false"]
+
+    def git(self, cwd: str, *args: str) -> None:
+        subprocess.run(["git"] + list(args), cwd=cwd, check=True, capture_output=True, timeout=TIMEOUT)
+
+    def commit(self, cwd: str, msg: str) -> None:
+        self.git(cwd, *(self.GIT_ID + ["commit", "-q", "--allow-empty", "-m", msg]))
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.origin = os.path.join(self.work, "origin.git")
+        self.repo = os.path.join(self.work, "repo")
+        os.makedirs(self.repo)
+        self.git(self.work, "init", "-q", "--bare", self.origin)
+        self.git(self.repo, "init", "-q")
+        self.git(self.repo, "symbolic-ref", "HEAD", "refs/heads/" + self.BRANCH)
+        self.commit(self.repo, "c1")
+        self.git(self.repo, "remote", "add", "origin", self.origin)
+        self.git(self.repo, "push", "-q", "-u", "origin", self.BRANCH)
+        self.fake.real("python3")  # emit の JSON 整形用（PATH から本物の Python を外しているため）
+        self.log = os.path.join(self.work, "calls.log").replace("\\", "/")
+
+    def fake_timeout(self, name: str, works: bool) -> None:
+        """呼ばれた引数を記録する偽の打ち切りコマンド．works=True なら秒数を捨てて本物のコマンドを実行する."""
+        body = 'echo "' + name + ' $*" >> "' + self.log + '"\n'
+        body += 'shift\nexec "$@"\n' if works else "exit 125\n"
+        self.fake._write(name, body)
+
+    def calls(self) -> list:
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log, encoding="utf-8") as f:
+            return f.read().splitlines()
+
+    def run_hook(self) -> str:
+        env = make_env([self.fake.dir] + bash_bin_dirs())
+        result = subprocess.run([BASH, CHECK_SYNC], capture_output=True, env=env, cwd=self.repo, timeout=TIMEOUT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = json.loads(result.stdout.decode("utf-8"))
+        self.assertEqual(out["hookSpecificOutput"]["additionalContext"], out["systemMessage"])
+        return out["systemMessage"]
+
+    def assertSynced(self, msg: str) -> None:
+        self.assertNotIn("fetch に失敗", msg)
+        self.assertIn(self.BRANCH + " は origin と同期", msg)
+
+    # --- 同期状態の表示 ---
+    def test_synced(self):
+        msg = self.run_hook()
+        self.assertSynced(msg)
+        self.assertNotIn("未コミット変更あり", msg)
+
+    def test_synced_with_dirty_worktree(self):
+        with open(os.path.join(self.repo, "new.txt"), "w", encoding="utf-8") as f:
+            f.write("x")
+        msg = self.run_hook()
+        self.assertSynced(msg)
+        self.assertIn("未コミット変更あり", msg)
+
+    def test_behind_detected_after_fetch(self):
+        """origin 側だけに進んだコミットは fetch して初めて見える（fetch が実際に成功していることの確認）."""
+        other = os.path.join(self.work, "other")
+        self.git(self.work, "clone", "-q", "-b", self.BRANCH, self.origin, other)
+        self.commit(other, "c2")
+        self.commit(other, "c3")
+        self.git(other, "push", "-q", "origin", self.BRANCH)
+        msg = self.run_hook()
+        self.assertIn(self.BRANCH + " は origin より 2 コミット遅れ", msg)
+
+    def test_ahead(self):
+        self.commit(self.repo, "c2")
+        msg = self.run_hook()
+        self.assertIn(self.BRANCH + " は origin より 1 コミット先行", msg)
+
+    def test_diverged(self):
+        other = os.path.join(self.work, "other")
+        self.git(self.work, "clone", "-q", "-b", self.BRANCH, self.origin, other)
+        self.commit(other, "remote")
+        self.git(other, "push", "-q", "origin", self.BRANCH)
+        self.commit(self.repo, "local1")
+        self.commit(self.repo, "local2")
+        msg = self.run_hook()
+        self.assertIn("先行 2 / 遅れ 1", msg)
+
+    def test_upstream_not_set(self):
+        self.git(self.repo, "checkout", "-q", "-b", "nouser")
+        msg = self.run_hook()
+        self.assertIn("nouser は upstream 未設定", msg)
+
+    # --- 打ち切りコマンドの選択 ---
+    def test_uses_working_timeout(self):
+        self.fake_timeout("timeout", works=True)
+        self.fake_timeout("gtimeout", works=True)
+        self.assertSynced(self.run_hook())
+        calls = self.calls()
+        self.assertIn("timeout 5 git fetch --quiet origin", calls)
+        self.assertFalse([c for c in calls if c.startswith("gtimeout")], calls)
+
+    def test_falls_back_to_gtimeout_when_timeout_fails(self):
+        """timeout が `1 true` に失敗する（macOS で無い・Windows の timeout.exe 等）なら gtimeout を使う."""
+        self.fake_timeout("timeout", works=False)
+        self.fake_timeout("gtimeout", works=True)
+        self.assertSynced(self.run_hook())
+        calls = self.calls()
+        self.assertIn("gtimeout 5 git fetch --quiet origin", calls)
+        self.assertFalse([c for c in calls if c.startswith("timeout") and "git fetch" in c], calls)
+
+    def test_fetch_without_timeout_when_both_fail(self):
+        """どちらも使えなければ打ち切りなしで fetch し，オフライン扱いにしない."""
+        self.fake_timeout("timeout", works=False)
+        self.fake_timeout("gtimeout", works=False)
+        self.assertSynced(self.run_hook())
+        self.assertFalse([c for c in self.calls() if "git fetch" in c], self.calls())
+
+    def test_fetch_without_timeout_when_gtimeout_missing(self):
+        """coreutils の無い macOS 相当: timeout が使えず gtimeout も無い."""
+        if shutil.which("gtimeout", path=os.pathsep.join(bash_bin_dirs())):
+            self.skipTest("基本コマンドのディレクトリに本物の gtimeout がある（Homebrew の coreutils 等）")
+        self.fake_timeout("timeout", works=False)
+        self.assertSynced(self.run_hook())
+        self.assertFalse([c for c in self.calls() if "git fetch" in c], self.calls())
+
+    def test_fetch_failure_still_reported_with_timeout_selected(self):
+        """打ち切りコマンドを使う経路でも，fetch の失敗はオフラインとして報告する."""
+        self.fake_timeout("timeout", works=True)
+        self.git(self.repo, "remote", "set-url", "origin", os.path.join(self.work, "no-such-remote"))
+        self.assertIn("fetch に失敗", self.run_hook())
+
+
+# ---------------------------------------------------------------------------
 # restrict_repo_access.py: 判定ロジック（Issue #49 の仕様）
 # ---------------------------------------------------------------------------
 # 「リポジトリ外かつ一時ディレクトリ外の既存ファイル」が必要なため，このテストのディレクトリ配下に
@@ -1217,8 +1354,62 @@ class TestRestrictFileTools(RestrictSandboxMixin, unittest.TestCase):
         matchers = [g.get("matcher", "") for g in settings["hooks"]["PreToolUse"]
                     if any("restrict_repo_access.py" in h.get("command", "") for h in g.get("hooks", []))]
         self.assertEqual(len(matchers), 1)
-        for tool in ("Read", "Write", "Edit", "NotebookEdit", "Glob", "Grep", "Bash", "PowerShell"):
+        for tool in ("Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Glob", "Grep", "Bash", "PowerShell"):
             self.assertIn(tool, matchers[0].split("|"))
+
+    def test_multiedit_outside_always_denied(self):
+        """MultiEdit（旧版のツール）も Edit と同じく既存・新規を問わずリポジトリ外は拒否する（Issue #78）."""
+        for path in (self.existing, self.missing):
+            with self.subTest(path=path):
+                self.assertDenied(self.tool("MultiEdit", {"file_path": path, "edits": [
+                    {"old_string": "a", "new_string": "b"}]}))
+
+    def test_multiedit_inside_repo_allowed(self):
+        self.assertAllowed(self.tool("MultiEdit", {"file_path": os.path.join(self.repo, "file.txt"), "edits": []}))
+
+
+# ---------------------------------------------------------------------------
+# 対象ツールの一致: settings.json の matcher・restrict_repo_access.py・GUIDE_01（Issue #78）
+# ---------------------------------------------------------------------------
+def _restrict_matcher_tools() -> set:
+    with open(SETTINGS, encoding="utf-8") as f:
+        settings = json.load(f)
+    matchers = [g.get("matcher", "") for g in settings["hooks"]["PreToolUse"]
+                if any("restrict_repo_access.py" in h.get("command", "") for h in g.get("hooks", []))]
+    assert len(matchers) == 1, matchers
+    return set(matchers[0].split("|"))
+
+
+class TestRestrictTargetToolsConsistency(unittest.TestCase):
+    """フックが判定するツールと，フックを呼ぶ matcher・GUIDE_01 の対象ツール一覧がずれないこと."""
+
+    READ_ONLY_TOOLS = {"Read", "Glob", "Grep"}
+    SHELL_TOOLS = {"Bash", "PowerShell"}
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.rra = _load_restrict()
+        cls.judged = set(cls.rra.WRITE_TOOL_PATH_KEYS) | cls.READ_ONLY_TOOLS | cls.SHELL_TOOLS
+
+    def test_judged_tools_include_multiedit(self):
+        self.assertIn("MultiEdit", self.rra.WRITE_TOOL_PATH_KEYS)
+        self.assertEqual(self.rra.WRITE_TOOL_PATH_KEYS["MultiEdit"], "file_path")
+
+    def test_matcher_equals_judged_tools(self):
+        """matcher にあるツールとフックが判定するツールが過不足なく一致する（漏れ = 素通り，余り = 未判定）."""
+        self.assertEqual(_restrict_matcher_tools(), self.judged)
+
+    def test_guide01_lists_same_tools_as_matcher(self):
+        guide_dir = os.path.join(REPO_ROOT, "docs", "01_GUIDE")
+        guides = [n for n in os.listdir(guide_dir) if n.startswith("GUIDE_01_")]
+        if not guides:
+            self.skipTest("GUIDE_01 が無い")
+        with open(os.path.join(guide_dir, guides[0]), encoding="utf-8") as f:
+            text = f.read()
+        m = re.search(r"アクセス制限フックが対象ツール（([^．）]*)", text)
+        self.assertIsNotNone(m, "GUIDE_01 に対象ツールの一覧が見つからない")
+        listed = {t.strip() for t in m.group(1).split("・")}
+        self.assertEqual(listed, _restrict_matcher_tools())
 
 
 class TestRestrictDenyRead(RestrictSandboxMixin, unittest.TestCase):
