@@ -11,7 +11,7 @@
 3. **ゲートを満たした PR だけをマージする**（SKILL.md「フェーズ 2: 振り分け」の判定表）．**メジャー更新は自動マージしない**．検証（CI 緑またはローカル検証）無しにマージしない
 4. **Dependabot PR を close しない**: 不要な PR の整理（supersede・`@dependabot ignore`）は Dependabot と人間に任せる．`@dependabot ignore ...` のコメントも自分では投稿しない（無視は人間の決定）
 5. **作業ツリーを汚さない**: 開始時に作業ツリーがクリーンであることを確認し，ローカル検証で作ったブランチ・マージ状態は必ず破棄し，終了時に開始時のブランチへ戻す
-6. **二重処理しない**: 台帳を読み，既に報告済み・スキップ指定の項目は再報告しない．PR コメントも同じ PR に同じ趣旨で 2 度投稿しない
+6. **二重処理しない**: 台帳を読み，既に報告済みの項目は再分析せず，スキップ指定の項目は扱わない．**見送り中の項目**（「見送り中の判定」．GitHub 上の分析コメントと追跡 Issue だけで判定し，ローカル台帳は根拠にしない）は，着手条件を満たすまで再分析・再記録・判断待ちへの掲載をしない（件数だけ報告する．critical / high の alert が付いたものは 1 行で毎回報告する）．PR コメントも同じ PR に同じ趣旨で 2 度投稿しない
 7. **ユーザーが起動した時だけ動く**: Claude が自発的に本スキルを呼んではならない（`/loop /deps-update` でのラップはユーザー起動とみなす）
 
 ## 実行手順 A: セットアップと収集 (Execution A: Setup & Collect)
@@ -20,10 +20,11 @@
 
 1. **前提の確認**: 「前提の確認」のコマンド一式を実行する．作業ツリーが汚れている・`gh` 未認証・リモートが GitHub でない場合は停止して報告する（stash もしない）．開始時のブランチ名を控える
 2. **検証スイートの特定**: `docs/02_ENV/ENV_04_開発コマンド.md` があればそれを唯一の参照先とする．無ければ構成ファイル（`package.json`，`pubspec.yaml`，`Cargo.toml`，`go.mod`，`pyproject.toml` 等）から依存インストール・テスト・（あれば）ビルド／型チェック／リンタのコマンドを特定する．推測で試さず，特定できなければ「ローカル検証不可」として返す
-3. **台帳の読み込み**: `.claude/deps-update-merged.md`・`.claude/deps-update-report.md`・`.claude/deps-update-skip.md`（無ければ空扱い．`.gitignore` で追跡除外されていなければ追記する）
+3. **台帳の読み込み**: `.claude/deps-update-merged.md`・`.claude/deps-update-report.md`・`.claude/deps-update-skip.md`（無ければ空扱い．`.gitignore` で追跡除外されていなければ追記する）．台帳は再分析の重複防止とスキップ指定にだけ使い，見送り中の判定には使わない
 4. **収集**: 「PR の収集」「alert の収集」に従い取得する
-5. **分類**: 各 PR を「更新規模の分類」に従い，規模（`patch` / `minor` / `major` / `unknown`）・依存スコープ（本番 / 開発）・種別（security / version）・`mergeable` / `mergeStateStatus`・CI 状況で整理する
-6. **返すもの**: 前提状態（Dependabot 設定・CI の有無・検証スイート・開始ブランチ）・分類付き PR 一覧・alert 一覧（紐づく PR・エラー含む）・台帳の既出項目・skip 該当項目
+5. **見送り中の判定**: 「見送り中の判定」に従い，見送り中の PR（と PR が付かない alert）を見つけて着手条件を確認し，「見送り継続（条件未達）」「見送り継続（条件未確認）」「着手条件を満たした」「security 例外」のいずれかに分類する
+6. **分類**: 見送り中でない各 PR を「更新規模の分類」に従い，規模（`patch` / `minor` / `major` / `unknown`）・依存スコープ（本番 / 開発）・種別（security / version）・`mergeable` / `mergeStateStatus`・CI 状況で整理する
+7. **返すもの**: 前提状態（Dependabot 設定・CI の有無・検証スイート・開始ブランチ）・分類付き PR 一覧（見送り中のものを除く）・alert 一覧（紐づく PR・エラー含む．見送り中と判定した PR が付かない alert は除く）・見送り中の一覧（「見送り中の判定」の「返すもの」）・台帳の既出項目・skip 該当項目
 
 ## 実行手順 B: 検証とマージ (Execution B: Verify & Merge)
 
@@ -97,6 +98,75 @@ query($owner: String!, $repo: String!) {
 - `dependabotUpdate.error` があれば，Dependabot は修正 PR を作れなかった（推移的依存・対応外マニフェスト・上限超過等）．`errorType` と `body` を報告に転記する
 - `firstPatchedVersion` が `null` なら修正版が無い
 - フォールバック（GraphQL が使えない場合）: `gh api "repos/{owner}/{repo}/dependabot/alerts?state=open&per_page=100"`．PR との紐づけは PR 本文の GHSA リンク（`securityAdvisory.ghsaId`）で照合する
+
+## 見送り中の判定 (Detecting Deferred Updates)
+
+一度「見送り」と判断した更新を，着手条件を満たすまで判断待ちに出さないための判定．**GitHub 上の情報（PR の分析コメントと open の Issue）だけで判定する**．ローカル台帳（`deps-update-report.md` 等）は別環境・別メンバーでは見えないので根拠にしない．判定の結果，見送り中の項目には PR コメントの投稿・台帳への記録をしない．
+
+### 見送り中とみなす条件 (Deferred Criteria)
+
+対象 PR ごとに次の 2 つを調べ，**どちらか一方でも当てはまれば見送り中**とする．
+
+1. **分析コメントの推奨が見送り**: `<!-- deps-update -->` マーカー付きのコメントのうち最新のものに，`- **推奨**:` の行があり「見送り」を含む
+
+   ```bash
+   gh pr view <番号> --json comments \
+     -q '[.comments[] | select(.body | contains("<!-- deps-update -->"))] | last | (.url + "\n" + .body)'
+   ```
+
+2. **追跡 Issue がある**: open の Issue のうち，タイトルか本文が PR 番号に言及している（`#<番号>` または `/pull/<番号>` の直後が数字でない），またはバッククォートで囲んだパッケージ名（例: `` `typescript` ``）と「見送り」の両方を含むもの
+
+   ```bash
+   # PR 番号での照合（例: #89）
+   gh issue list --state open --limit 200 --json number,title,body \
+     -q '.[] | select((.title + "\n" + (.body // "")) | test("#89([^0-9]|$)|/pull/89([^0-9]|$)")) | .number'
+   # パッケージ名での照合（例: typescript．Dependabot が新しい版で PR を作り直した場合もここで拾える）
+   gh issue list --state open --limit 200 --json number,title,body \
+     -q '.[] | select((.title + "\n" + (.body // "")) | (contains("`typescript`") and contains("見送り"))) | .number'
+   ```
+
+   - パッケージ名は**前後をバッククォートで囲んだ形**（`` `<pkg>` ``）で照合する．囲まずに `contains("typescript")` とすると `@typescript-eslint/parser` や `typescript-eslint` にも当たり，別の更新が誤って見送り中になる．スコープ付きパッケージもそのまま囲む（例: `` contains("`@typescript-eslint/parser`") ``）．正規表現（`test`）は使わない（パッケージ名の `.`・`/` 等のエスケープが要らないようにするため）
+
+- PR が付かない alert も，パッケージ名での照合で追跡 Issue が見つかれば見送り中として同じように扱う
+- 照合に複数の Issue が当たった場合は，PR 番号で当たったものを優先し，すべての番号を返す
+- 判定に使うコマンドが失敗した（権限・ネットワーク等）PR は見送り中とせず，通常どおり分類して失敗を返す
+
+### 着手条件の確認 (Checking Start Conditions)
+
+着手条件は，追跡 Issue の本文に `- **着手条件**:` の行があればそれを使い（人間の判断がより新しいため優先），無ければ分析コメントの `- **着手条件**:` の行を使う．書式は「PR コメントの書式」の「着手条件の書式」．条件が複数行あるときは全部を確認する．
+
+| 種類 | 確認コマンド | 満たす | 満たさない |
+| --- | --- | --- | --- |
+| `release: npm <pkg> >= <版>` | `LATEST=$(npm view <pkg> version)` で最新版を取り，`npx --yes semver -r ">=<版>" "$LATEST"` | 終了コード 0 | 終了コード 1 |
+| `release: github <owner>/<repo> <tag>` | `gh release view <tag> --repo <owner>/<repo> --json tagName` | 成功する | `release not found` |
+| `peer: npm <pkg>@latest <dep> <版>` | `RANGE=$(npm view <pkg>@latest peerDependencies.<dep>)` で範囲を取り，`npx --yes semver -r "$RANGE" <版>` | 終了コード 0 | 終了コード 1 |
+| `issue: <owner>/<repo>#<n> closed` | `gh issue view <n> --repo <owner>/<repo> --json state -q .state` | `CLOSED` | `OPEN` |
+| `pr: <owner>/<repo>#<n> merged` | `gh pr view <n> --repo <owner>/<repo> --json state -q .state` | `MERGED` | `OPEN` / `CLOSED` |
+| `other: <自由記述>` | 確認しない | - | - |
+
+- 結果の決め方: 全条件が「満たす」→ **着手条件を満たした**．1 つでも「満たさない」→ **見送り継続（条件未達）**．それ以外（着手条件の行が無い・書式に合わない・`other`・コマンドの失敗や `npm` / `npx` が無い・上記以外の出力・`peerDependencies` に `<dep>` が無い）→ **見送り継続（条件未確認）**．判断に迷う場合は条件未確認に倒す（推測で「満たした」としない）
+- `release:` / `peer:` では，`npm view` が失敗した（終了コードが 0 でない）場合や，取り出した `LATEST` / `RANGE` が空の場合は **semver に渡さず条件未確認**とする．`<dep>` が無いと `npm view ... peerDependencies.<dep>` は空を出力して終了コード 0 になるが，空の範囲を semver に渡すと `*` 扱いで終了コード 0（「満たす」と誤判定）になる．また semver は不正な版でも終了コード 1 を返すため，空の版を渡すと「満たさない」と誤分類される
+  - 例: `npm view @typescript-eslint/parser@latest peerDependencies.typescript` → `>=4.8.4 <6.1.0`（`7.0.2` は含まれないので終了コード 1 → 条件未達）
+- `<pkg>` の `@latest` は書式どおりに使う（自分で別の版に置き換えない）
+
+### security 由来の例外 (Security Exception)
+
+見送り中の項目のうち，「alert の収集」で得た alert が付いていて（PR は `dependabotUpdate.pullRequest.number` が一致する alert，PR が付かない alert はその alert 自身），その深刻度（`securityVulnerability.severity`）が `CRITICAL` / `HIGH` のものは飛ばさない．
+
+- 着手条件を満たした → **着手条件を満たした**（security 由来として印を付ける）
+- それ以外 → **security 例外**（見送り継続の件数には含めず，別に 1 件 1 行で毎回報告される．再分析・PR コメントの再投稿はしない）
+- `MODERATE` / `LOW` は通常の見送り中と同じに扱う
+
+### 返すもの (Output)
+
+見送り中の項目ごとに，次を 1 行で返す．
+
+- 分類（見送り継続（条件未達）／見送り継続（条件未確認）／着手条件を満たした／security 例外）．security 例外は見送り継続とは別の分類として返す（見送り継続の件数に含めない）
+- PR 番号（alert のみの場合は alert 番号）・パッケージと版
+- 追跡 Issue の番号（無ければ「なし」）・分析コメントの URL（無ければ「なし」）
+- 見送り理由の要約（分析コメントの `- **推奨**:` の行，無ければ追跡 Issue のタイトル）
+- 着手条件と各条件の確認結果（実行したコマンドと出力の要点）
+- security 由来の場合は alert 番号・深刻度
 
 ## 更新規模の分類 (Classifying the Bump)
 
@@ -192,7 +262,7 @@ gh pr comment <番号> --body "@dependabot recreate"   # PR を作り直させ�
 3. **影響範囲と推奨**:
    - 該当 API を使っていない／開発依存のみ → 「そのままマージ可（検証 Tier と根拠を添える）」
    - 該当 API を使っている → 「`/implement` で追従が必要（修正箇所の一覧）」
-   - 互換性が取れない・移行コストが見合わない → 「見送り（`@dependabot ignore this major version` を人間が投稿）」
+   - 互換性が取れない・移行コストが見合わない → 「見送り（`@dependabot ignore this major version` を人間が投稿）」．**見送りにするときは，何が満たされたら着手できるかを「着手条件の書式」で必ず書く**（例: 上流の対応版のリリース，依存先の peer 範囲が新しい版を含む，上流 Issue の close）．次回以降の `/deps-update` はこの条件を確認して，満たすまで判断待ちに出さない
 4. `github-actions` のメジャー更新は workflow の入力・出力の変更点を確認する（CI が通っていれば「マージ可」でよい）
 
 ## PR コメントの書式 (PR Comment Format)
@@ -209,11 +279,35 @@ gh pr comment <番号> --body "@dependabot recreate"   # PR を作り直させ�
 - **破壊的変更**: {抜き出した要点，無ければ「記載なし」}
 - **影響箇所**: {ファイル:行 の一覧，無ければ「該当 API の利用なし」}
 - **推奨**: {そのままマージ可 / `/implement` で追従後にマージ / 見送り（`@dependabot ignore this major version`）}
+- **着手条件**: {推奨が見送りのときだけ．「着手条件の書式」で 1 行 1 条件}
 ```
+
+- 見送り中の PR（「見送り中の判定」）には，着手条件を満たした場合も含めて再投稿しない
+
+### 着手条件の書式 (Start Condition Format)
+
+推奨が「見送り」のときは，`- **着手条件**:` の行を条件ごとに 1 行書く（複数行はすべて満たしたときに着手できる，の意味）．次回以降の収集（軽量モデルの ops-runner）が機械的に確認できるよう，次のいずれかの形で書く．確認の方法は「見送り中の判定」の「着手条件の確認」．
+
+| 書式 | 意味 |
+| --- | --- |
+| `release: npm <pkg> >= <版>` | npm の `<pkg>` の最新版が `<版>` 以上になった |
+| `release: github <owner>/<repo> <tag>` | 上流リポジトリに `<tag>` のリリースが出た |
+| `peer: npm <pkg>@latest <dep> <版>` | `<pkg>` の最新版の `peerDependencies` の `<dep>` の範囲が `<版>` を含む |
+| `issue: <owner>/<repo>#<n> closed` | 上流の Issue が close された |
+| `pr: <owner>/<repo>#<n> merged` | 上流の PR がマージされた |
+| `other: <自由記述>` | 上記で書けない条件（機械的に確認できないので，次回以降は「条件未確認」として飛ばされる．できるだけ上記の形に言い換える） |
+
+例（typescript 5.9.3 → 7.0.2 を，typescript-eslint が TS 7 に対応するまで見送る）:
+
+```markdown
+- **着手条件**: peer: npm @typescript-eslint/parser@latest typescript 7.0.2
+```
+
+人間が見送りを決めて追跡用の Issue を作るときは，Issue 本文に PR 番号（`#<番号>`）・バッククォートで囲んだパッケージ名（例: `` `typescript` ``．「見送り中の判定」はこの形で照合する）・「見送り」の語と，この書式の `- **着手条件**:` 行を書く（Issue の着手条件は PR コメントのものより優先される）．report モードで分析した PR には分析コメントが投稿されないため，追跡 Issue を作るまで毎回判断待ちに出る．
 
 ## 台帳の書式 (Ledger Formats)
 
-いずれも `.claude/` 直下のローカル運用状態（`.gitignore` 対象）．1 行 1 エントリ．
+いずれも `.claude/` 直下のローカル運用状態（`.gitignore` 対象）．1 行 1 エントリ．別環境・別メンバーとは共有されないため，再分析の重複防止（`deps-update-report.md`）とスキップ指定（`deps-update-skip.md`）にだけ使い，見送り中の判定には使わない（「見送り中の判定」）．見送り中の項目は再記録しない．
 
 - `.claude/deps-update-merged.md`:
   - `- [merged] #<番号> | <pkg> <A>→<B>（グループは件数） | <security / version> | <patch / minor> | <検証: CI / ローカル / ビルドのみ> | <推奨する動作確認（無ければ -）> | <日付>`
