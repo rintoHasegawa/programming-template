@@ -9,6 +9,10 @@
     4. 一括の破棄（`git checkout -- .`・`git stash`・revert/stash）を使わず，ファイル単位で戻す
     5. auto-refactor と auto-audit で取り消し方が揃っている
     6. /implement の Phase 3 で refactorer が緑にできなかったときは Phase 4 に進まない
+    7. auto-audit にも auto-refactor と同じ形の「変更の取り消し」節があり，取り消す箇所はそこを参照する（Issue #95）
+    8. auto-audit のゲート②・③・④の依頼文も，取り消さずに止まって報告させる（Issue #95）
+    9. エージェントの tools に取り消し系のコマンドが無く，禁止事項と食い違わない（Issue #93）
+       取り消しを呼び出し元に任せるサブエージェント（coder・tester・refactorer・verifier）は，いずれも禁止事項に git checkout を挙げる
 
 本ファイルはテンプレート自身のメタテストであり，`/sync-template` の同期対象外
 （`SKIP_FILES`）として派生プロジェクトには配布しない．
@@ -254,6 +258,197 @@ class TestImplementPhase3FailureBranch(unittest.TestCase):
         m = re.search(r"「([^」]+)」の欄", self.body)
         self.assertIsNotNone(m)
         self.assertIn(f"### {m.group(1)}", read(REFACTORER))
+
+
+AGENTS_DIR = path(".claude", "agents")
+CODER = path(".claude", "agents", "coder.md")
+# 作業ツリーの変更を取り消せるコマンド（サブエージェントの tools にあってはいけない）
+DISCARD_TOOL_RE = re.compile(r"git (\*|checkout|stash|restore|reset|revert|clean)|Bash\(rm |Bash\(\*")
+# 手順書の破壊的操作を担う設計のエージェント（tools が広いのは方針どおり．Issue #93）
+BROAD_TOOLS_AGENTS = {"ops-runner.md"}
+
+
+def discard_section_elements(agents: tuple[str, ...]) -> dict[str, str]:
+    """「変更の取り消し」節が持つべき要素（名前 → 正規表現）."""
+    return {
+        "項目オーケストレータ自身が行う": r"項目オーケストレータ自身が",
+        "サブエージェントには取り消させない": "・".join(f"`{a}`" for a in agents) + r" には取り消させない",
+        "止まって報告するよう委譲する": r"報告して止まるよう委譲する",
+        "最初に git status --short で確認する": r"(?m)^1\.\s.*`git status --short`",
+        "既存ファイルはファイル単位で戻す": r"`git checkout -- <そのファイル>`",
+        "新しいファイルは削除する": r"新しいファイル[^。．\n]*削除",
+        "git stash は使わない": r"`git stash` は使わない",
+        "最後に空を確認する": r"(?m)^3\.\s.*`git status --short` が空",
+        "空でなければ stopped": r"空にならない場合は `stopped`",
+    }
+
+
+def without_subsections(body: str) -> str:
+    """節の本文から下位の見出し以降を除いた部分を返す."""
+    return re.split(r"(?m)^#{2,6}\s", body, maxsplit=1)[0]
+
+
+class TestDiscardSectionsAligned(unittest.TestCase):
+    """auto-refactor と auto-audit の「変更の取り消し」節が同じ形で揃っている（Issue #95）."""
+
+    CASES = (
+        (REFACTOR_ITEM, ("tester", "refactorer")),
+        (AUDIT_ITEM, ("tester", "coder")),
+    )
+
+    def test_both_have_discard_section_with_same_elements(self):
+        for file_path, agents in self.CASES:
+            body = section(read(file_path), "変更の取り消し")
+            rel = os.path.relpath(file_path, REPO_ROOT)
+            self.assertTrue(body, f"{rel} に「変更の取り消し」の節が無い")
+            for name, pattern in discard_section_elements(agents).items():
+                with self.subTest(file=rel, element=name):
+                    self.assertRegex(body, pattern)
+
+    def test_both_sections_have_same_number_of_steps(self):
+        counts = []
+        for file_path, _ in self.CASES:
+            body = section(read(file_path), "変更の取り消し")
+            counts.append(len(re.findall(r"(?m)^\d+\.\s", body)))
+        self.assertEqual(counts[0], counts[1], "2 つの skill で取り消しの手順の数が揃っていない")
+        self.assertGreaterEqual(counts[0], 3)
+
+    def test_section_is_top_level_and_before_procedures(self):
+        # 各処理・各ゲートから参照される共通の手順として，手順の節より前に同じ見出しレベルで置く
+        for file_path, first_procedure in ((REFACTOR_ITEM, "コードリファクタ処理"), (AUDIT_ITEM, "ゲート①")):
+            with self.subTest(file=os.path.relpath(file_path, REPO_ROOT)):
+                text = read(file_path)
+                m = re.search(r"(?m)^## 変更の取り消し", text)
+                self.assertIsNotNone(m, "「変更の取り消し」が ## の見出しになっていない")
+                p = re.search(rf"(?m)^## {first_procedure}", text)
+                self.assertIsNotNone(p)
+                self.assertLess(m.start(), p.start())
+
+    def test_procedure_is_written_only_in_discard_section(self):
+        # 取り消しの具体的な手順は 1 か所（「変更の取り消し」）にまとめ，他の節は参照する
+        for file_path, _ in self.CASES:
+            with self.subTest(file=os.path.relpath(file_path, REPO_ROOT)):
+                text = read(file_path)
+                body = section(text, "変更の取り消し")
+                for needle in ("git checkout --", "git stash"):
+                    self.assertEqual(
+                        text.count(needle), body.count(needle),
+                        f"「変更の取り消し」以外の節に {needle} の手順が重複している",
+                    )
+
+
+class TestAuditReferencesDiscardSection(unittest.TestCase):
+    """auto-audit の取り消しを行う箇所が「変更の取り消し」を参照する（Issue #95）."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = read(AUDIT_ITEM)
+
+    def test_gate4_and_repro_removal_reference_discard_section(self):
+        for title in ("検証（安全網の確認）", "再現テストの取り除き"):
+            with self.subTest(section=title):
+                body = section(self.text, title)
+                self.assertTrue(body, f"{title} の節が見つからない")
+                self.assertIn("「変更の取り消し」のとおり", body)
+
+    def test_rules_invariant_points_to_discard_section_like_refactor(self):
+        # auto-refactor 不変条件 3 と auto-audit 不変条件 6 が同じ形で item.md「変更の取り消し」を指す
+        pattern = r"破棄は項目オーケストレータ自身が行い，[^。．]*?にはさせない．手順は `item\.md`「変更の取り消し」"
+        for file_path in (REFACTOR_RULES, AUDIT_RULES):
+            with self.subTest(file=os.path.relpath(file_path, REPO_ROOT)):
+                self.assertRegex(read(file_path), pattern)
+
+
+class TestAuditDelegationDoesNotAskToDiscard(unittest.TestCase):
+    """auto-audit のゲート②・③・④の依頼文が auto-refactor と同じく止まって報告させる（Issue #95）."""
+
+    @classmethod
+    def setUpClass(cls):
+        text = read(AUDIT_ITEM)
+        cls.requests = {
+            # ゲート②の節は下位の「再現テストの取り除き」を含むため，その手前までを見る
+            "ゲート②（tester・再現テスト）": delegation_requests(without_subsections(section(text, "ゲート②"))),
+            "ゲート③（tester・特性化テスト）": delegation_requests(section(text, "ゲート③")),
+            "ゲート④（coder・修正）": delegation_requests(section(text, "修正の実行")),
+        }
+
+    def test_each_gate_has_one_request_that_says_stop_and_report(self):
+        for name, requests in self.requests.items():
+            with self.subTest(gate=name):
+                self.assertEqual(len(requests), 1, f"{name} の依頼文が見つからない（または複数ある）")
+                req = requests[0]
+                self.assertNotRegex(req, r"変更を破棄し|破棄してください|元に戻してください|取り除いてください")
+                self.assertIn("取り消そうとせず", req)
+                self.assertRegex(req, r"止ま")
+                self.assertIn("報告", req)
+                self.assertIn("取り消しはこちらで行います", req)
+
+    def test_requests_do_not_ask_to_commit(self):
+        # 取り消しを項目オーケストレータが行えるよう，サブエージェントには未コミットのまま返させる
+        for name, requests in self.requests.items():
+            with self.subTest(gate=name):
+                self.assertTrue(requests)
+                self.assertRegex(requests[0], r"コミット(は|も)?しない")
+
+    def test_gate4_request_asks_for_failed_checks_like_refactor_r4(self):
+        req = self.requests["ゲート④（coder・修正）"][0]
+        self.assertIn("失敗した検証", req)
+        refactor_req = delegation_requests(section(read(REFACTOR_ITEM), "ステップ R4"))[0]
+        self.assertIn("失敗した検証", refactor_req)
+
+    def test_all_item_requests_in_both_skills_leave_discard_to_orchestrator(self):
+        # 2 つの skill のどの依頼文も，取り消しは呼び出し側が行う旨で揃っている
+        for file_path in (REFACTOR_ITEM, AUDIT_ITEM):
+            requests = delegation_requests(read(file_path))
+            self.assertTrue(requests)
+            for req in requests:
+                with self.subTest(file=os.path.relpath(file_path, REPO_ROOT), request=req[:30]):
+                    self.assertIn("取り消しはこちらで行います", req)
+
+
+class TestAgentToolsAgreeWithDiscardPolicy(unittest.TestCase):
+    """エージェントの tools が取り消しの方針・禁止事項と食い違わない（Issue #93）."""
+
+    def test_coder_tools_have_no_discard_commands(self):
+        tools = frontmatter_tools(read(CODER))
+        self.assertTrue(tools, "coder の tools が読み取れない")
+        for tool in tools:
+            with self.subTest(tool=tool):
+                self.assertNotRegex(tool, DISCARD_TOOL_RE)
+
+    def test_subagents_tools_have_no_discard_commands(self):
+        # ops-runner（手順書に明記された破壊的操作を行う設計）以外は取り消しの手段を持たない
+        for name in sorted(os.listdir(AGENTS_DIR)):
+            if not name.endswith(".md") or name in BROAD_TOOLS_AGENTS:
+                continue
+            tools = frontmatter_tools(read(os.path.join(AGENTS_DIR, name)))
+            for tool in tools:
+                with self.subTest(agent=name, tool=tool):
+                    self.assertNotRegex(tool, DISCARD_TOOL_RE)
+
+    def test_prohibited_git_commands_not_in_tools(self):
+        # 禁止事項に挙げた git コマンドを tools で許していない
+        for name in sorted(os.listdir(AGENTS_DIR)):
+            if not name.endswith(".md"):
+                continue
+            text = read(os.path.join(AGENTS_DIR, name))
+            prohibited = set(re.findall(r"`git (\w+)`", section(text, "禁止事項")))
+            for tool in frontmatter_tools(text):
+                m = re.match(r"Bash\(git (\S+)", tool)
+                if not m:
+                    continue
+                with self.subTest(agent=name, tool=tool):
+                    self.assertNotIn(m.group(1), prohibited)
+                    if prohibited:
+                        self.assertNotEqual(m.group(1), "*", "禁止事項がある git を Bash(git *) で許している")
+
+    def test_subagents_leaving_discard_to_caller_prohibit_git_checkout(self):
+        # 取り消しを呼び出し元に任せるサブエージェントは，いずれも禁止事項に git checkout を挙げる（一部だけ漏れない）
+        for name in ("coder.md", "tester.md", "refactorer.md", "verifier.md"):
+            with self.subTest(agent=name):
+                body = section(read(os.path.join(AGENTS_DIR, name)), "禁止事項")
+                self.assertTrue(body, f"{name} に禁止事項の節が無い")
+                self.assertIn("checkout", re.findall(r"`git (\w+)`", body))
 
 
 if __name__ == "__main__":
