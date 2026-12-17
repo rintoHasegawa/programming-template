@@ -6,7 +6,7 @@
 cp .claude/skills/verify/profile-template.md .claude/verify-profile.md
 ```
 
-`.claude/verify-profile.md` が存在するプロジェクトでのみ，`/verify` と `/implement` の Phase 1b（verifier による検証）が動作する．存在しなければ，検証はスキップされ従来どおり人間が動作確認する．
+`.claude/verify-profile.md` が存在するプロジェクトでのみ，`/verify` と `/implement` の Phase 1b（verifier による検証）が動作する．存在しなければ，検証はスキップされ，人間の確認が要る変更では人間が動作確認する．
 verifier はプロジェクト固有の知識を一切持たず，**このファイルだけ**を頼りに検証する．書かれていないことは推測されるか，実行されない．
 
 ## 使い方 (How to Use)
