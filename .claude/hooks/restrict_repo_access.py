@@ -23,7 +23,13 @@
 - インライン実行（python -c 等）: 削除系の呼び出しがありリポジトリ外のパスを
   含む場合と，既知の上書き呼び出し（open(..., 'w') 等）の対象が既存ファイルの場合に拒否する．
   短いオプションの結合・値の直結（bash -lc・sh -ec・python -Ic・python -c"..."・node -pe・perl -we 等）も
-  コードとして解析する．ヒアドキュメントの区切り語は Bash と同じ規則で読む（<<\\EOF・<<E"OF"・<<'E'OF 等）
+  コードとして解析する．ヒアドキュメントの区切り語は Bash と同じ規則で読む（<<\\EOF・<<E"OF"・<<'E'OF 等）．
+  Windows PowerShell 5.1（powershell）は -Command 無しの位置引数（起動スイッチと値を除いた最初の引数以降）・
+  省略形（-Co 等）・/Command もコードとして解析し，-Command - ならヒアドキュメント・ヒア文字列の本文を解析する
+  （pwsh は位置引数を -File として扱うので -Command の綴りだけを見る）
+- cmd /c のリダイレクト: 空白の無い echo hi>C:\\x，番号付きの 2>・1>>，クォート付きの >"C:\\x" も読む
+  （^ でエスケープした > とクォート内の > は読まない．2>&1 のようなハンドルの複製と >nul は対象にしない）
+- PowerShell の -Append・-NoClobber は，:$false・:0 を付けたときは指定が無いものとして上書きと判定する
 - コマンド置換: クォート無しに加え，Bash のダブルクォート内の $(...)・`...`・$((...)) の中の置換，
   クォート無し区切り（<<EOF）のヒアドキュメント本文中の $(...)・`...`，PowerShell の "..."・@"..."@ 内の
   $(...) の中身も同じ判定にかける（シングルクォート・クォート付き区切り（<<'EOF' 等）の本文・@'...'@ は
@@ -55,7 +61,9 @@
   （/sync-template・/set-mode がテンプレートを mktemp -d に clone して cp・rm -rf
    するため．一時ディレクトリは使い捨て領域であり，許可しても失うものがない）．
   Linux / macOS ではリンクを解決した実パスで判定するので，一時ディレクトリの外へのリンク越しの
-  操作は許可しない（rm 等がリンク自体を消すだけの場合は許可する）
+  操作は許可しない（rm 等がリンク自体を消すだけの場合は許可する）．
+  Windows で文字列の /tmp を一時ディレクトリとみなすのは Bash 方言だけ（PowerShell・cmd.exe の /tmp・\\tmp は
+  カレントドライブ直下として判定する）
 - /dev/null・NUL・$null 等の特殊デバイス
 - 今のプロジェクトの Claude メモのフォルダの配下（フック入力の transcript_path の親
   フォルダ直下の memory の中．メモの更新・修正・削除は Claude の通常の作業のため）．
@@ -75,6 +83,9 @@
   （PowerShell・cmd.exe は波括弧を展開しない）．展開数が上限を超えた語が削除・上書きの対象なら拒否する
 - ワイルドカードはフック実行時に実際に展開して，一致した各パスも判定する（Bash・PowerShell．
   一致が無ければ文字列のままの判定だけ）
+- Windows の Bash 方言で，ドライブに変換されない / 始まりのパス（/etc・/usr・/mingw64 等の Git Bash のマウント先．
+  /tmp と特殊デバイスを除く）への上書きは，既存かどうかを確認できないので既存ファイルの上書きとして拒否する
+  （新規作成・追記は許可する．ファイル操作ツールのパスは対象にしない）
 - `..` は文字列の正規化に加え，OS と同じ順に要素をたどる解決（リンク・ジャンクションを解決してから
   親に上がる）でも判定する．どちらかでリポジトリ外や既存ファイルに当たれば拒否・上書き扱いにする
 - cd - / pushd - / Set-Location - / + / Push-Location - / + は，同じコマンド内で追跡できる場合だけ移動先を解決する
@@ -89,8 +100,8 @@
 限界（重要）:
   本フックはコマンド文字列の静的解析であり，原理的に完全には防げない．変数展開
   （$DIR 等．~・$HOME・$env:USERPROFILE・一時ディレクトリ系（$TMPDIR・$TEMP・$TMP 等）
-  以外は解決しない），スクリプトファイル経由の操作，
-  パイプで渡した入力（xargs 等），エイリアス・関数，Base64 エンコードされた
+  以外は解決しない．Bash の $'...'・$"..." のクォート，~+・~- も解決しない），スクリプトファイル経由の操作，
+  パイプで渡した入力（xargs 等．powershell -Command - へのパイプも含む），エイリアス・関数，Base64 エンコードされた
   コマンド，未対応のコマンドによる削除・上書き，インライン実行中の未対応の書き方
   （変数に入れたパス・Perl の open 等）は検出できない．存在判定はフック実行時点の
   ものであり，同じコマンド内で先に作ったファイルを上書きする場合等は許可される．
@@ -188,6 +199,9 @@ OVERWRITE = "overwrite"
 CREATE = "create"
 # ワイルドカードの一致が多すぎて全部は調べられなかった．基点が許可ゾーンでなければ拒否する
 UNDECIDABLE = "undecidable"
+# 上書きだが，書き込み先が既に存在するかを確認できない（Windows の Git Bash のマウント先 /etc・/usr 等）．
+# 既存ファイルの上書きとみなして，許可ゾーンでなければ拒否する
+UNVERIFIABLE = "unverifiable"
 
 # 波括弧の展開の上限（1 語あたりの展開数・語の長さ・ネストの深さ）．超えた語が削除・上書きの対象なら拒否する
 MAX_BRACE_EXPANSIONS = 256
@@ -409,6 +423,8 @@ def is_temp_path(path: str, keep_final_link: bool = False) -> bool:
     配下と見なさない（/tmp/x/escape/file の escape が外へのリンクのとき，実際に壊れるのは外のファイル）．
     Windows では /tmp（Git Bash）が実パスに解決できないので文字列正規化で判定し，
     OS ネイティブの一時ディレクトリ（tempfile.gettempdir()）は実パスで判定する．
+    PowerShell・cmd.exe の /tmp はカレントドライブ直下なので，absolute_unnormalized がドライブを付けてから
+    ここに渡す（文字列の /tmp として一時ディレクトリと見なすのは Windows では Bash 方言のパスだけ）．
     どちらも `..` を畳んでから判定するので /tmp/../etc のような脱出は温存されない．
     keep_final_link は POSIX でだけ効く（Windows は従来どおりの判定のまま）．
     想定外の失敗は例外を外へ漏らさず，一時ディレクトリの外として扱う（安全側）．
@@ -456,6 +472,34 @@ def is_absolute(path: str) -> bool:
     if os.name == "nt" and path[:1] in ("/", "\\"):
         return True
     return os.path.isabs(path)
+
+
+def is_drive_less_root(path: str) -> bool:
+    """Windows で，ドライブも UNC も無い root-relative パス（`/etc/x`・`\\tmp\\x`）かを判定する."""
+    return path[:1] in ("/", "\\") and path[1:2] not in ("/", "\\")
+
+
+def with_current_drive(token: str, cwd: str | None) -> str:
+    """Windows の PowerShell・cmd.exe の root-relative パスに，カレントドライブを付ける.
+
+    PowerShell・cmd.exe の `/tmp/x`・`\\tmp\\x` はカレントドライブ直下（C:\\tmp\\x 等）であり，Git Bash の
+    /tmp（一時ディレクトリ）ではない．ドライブを付けておくことで，is_temp_path の文字列判定（/tmp）が
+    Bash 方言のパスにだけ効くようにする．cwd が分からなければフックのプロセスのドライブを使う．
+    """
+    if not is_drive_less_root(token):
+        return token
+    drive = os.path.splitdrive(cwd if isinstance(cwd, str) and cwd else os.getcwd())[0]
+    return drive + token if drive else token
+
+
+def is_git_bash_mount(path: str) -> bool:
+    """Windows の Bash 方言で，ドライブに変換されない root-relative パス（Git Bash のマウント先）かを判定する.
+
+    Git Bash の /etc・/usr・/mingw64 等は Git のインストール先の中にあり，フックからは実際の場所が分からない
+    （C:\\etc 等として存在を調べても当てにならない）．/tmp（一時ディレクトリとして許可する）は対象にしない．
+    path は resolve_path で解決済みのパス（特殊デバイスは SPECIAL になっていて，ここには来ない）．
+    """
+    return os.name == "nt" and is_drive_less_root(path) and not is_temp_path(path)
 
 
 def expand_variables(token: str, dialect: str) -> str | None:
@@ -518,6 +562,8 @@ def absolute_unnormalized(token: str, cwd: str | None, dialect: str = "bash") ->
         # 区切りと見なさず `..\..` を畳めない（リポジトリ内と誤判定する）ため，判定前に `/` へ揃える
         token = token.replace("\\", "/")
     token = convert_posix_drive(token)
+    if dialect == "powershell" and os.name == "nt":
+        token = with_current_drive(token, cwd)
     if not is_absolute(token):
         if cwd is None:
             return UNKNOWN
@@ -786,8 +832,12 @@ def walked_targets(raw: str, cwd: str | None, dialect: str, wildcards: bool = Tr
         return [], True
 
 
-def path_entries(name: str, raw: str, cwd: str | None, dialect: str, kind: str, wildcards: bool = True) -> list:
-    """raw の判定エントリを作る．文字列のままの解決に，実際にたどった結果のパスを加える."""
+def path_entries(name: str, raw: str, cwd: str | None, dialect: str, kind: str, wildcards: bool = True,
+                 git_bash_mounts: bool = True) -> list:
+    """raw の判定エントリを作る．文字列のままの解決に，実際にたどった結果のパスを加える.
+
+    git_bash_mounts はシェル（Git Bash）のコマンドの解析で True にする（ファイル操作ツールは False）．
+    """
     resolved = resolve_path(raw, cwd, dialect)
     result = [(name, raw, resolved, kind)]
     if resolved in (UNKNOWN, SPECIAL):
@@ -796,7 +846,17 @@ def path_entries(name: str, raw: str, cwd: str | None, dialect: str, kind: str, 
     result += [(name, raw, path, kind) for path in found if path != resolved]
     if truncated and kind != CREATE:
         result.append((name, raw, glob_base(resolved), UNDECIDABLE))
-    return result
+    return mark_git_bash_mounts(result, dialect) if git_bash_mounts else result
+
+
+def mark_git_bash_mounts(entries: list, dialect: str) -> list:
+    """Bash 方言の上書きのうち，書き込み先が Git Bash のマウント先（is_git_bash_mount）のものを UNVERIFIABLE にする."""
+    if dialect != "bash":
+        return entries
+    return [(name, raw, path, UNVERIFIABLE)
+            if kind == OVERWRITE and path not in (UNKNOWN, SPECIAL) and is_git_bash_mount(path)
+            else (name, raw, path, kind)
+            for name, raw, path, kind in entries]
 
 
 def looks_absolute(text: str) -> bool:
@@ -1701,31 +1761,99 @@ def is_cmd_switch(text: str) -> bool:
     return bool(CMD_SWITCH.match(text))
 
 
+def split_cmd_exe(command: str) -> list:
+    """cmd.exe のコマンドを，& && | || で区切った部分ごとの (語のリスト, [(リダイレクト, 対象), ...]) に分ける.
+
+    ダブルクォートの中と ^ でエスケープした文字は区切り・リダイレクトとして読まない（クォートは取り除く）．
+    リダイレクトは空白が無くても（echo hi>C:\\x），番号付き（2>・1>>）でも切り出す．番号は語の先頭にある
+    ときだけ番号とみなす．2>&1 のようなハンドルの複製は対象を持たないので読み飛ばす．
+    """
+    parts: list = []
+    words: list = []
+    redirects: list = []
+    buf: list = []
+    pending = None  # 対象を待っているリダイレクト（">" / ">>"）
+    in_word = False
+    in_quote = False
+
+    def end_word() -> None:
+        nonlocal pending, in_word
+        if in_word:
+            text = "".join(buf)
+            if pending:
+                redirects.append((pending, text))
+                pending = None
+            else:
+                words.append(text)
+        buf.clear()
+        in_word = False
+
+    idx = 0
+    n = len(command)
+    while idx < n:
+        c = command[idx]
+        if in_quote:
+            if c == '"':
+                in_quote = False
+            else:
+                buf.append(c)
+            idx += 1
+            continue
+        if c == '"':
+            in_quote = in_word = True
+            idx += 1
+            continue
+        if c == "^":
+            if idx + 1 < n:
+                buf.append(command[idx + 1])
+                in_word = True
+            idx += 2
+            continue
+        if c in "&|":
+            end_word()
+            parts.append((words, redirects))
+            words, redirects, pending = [], [], None
+            idx += 2 if command[idx + 1:idx + 2] == c else 1
+            continue
+        # 番号付きのリダイレクト（2>）は語の先頭でだけ読む（hi2>x の 2 は語の一部）
+        m = re.match(r"[0-9]?(>>?)", command[idx:]) if not in_word or c == ">" else None
+        if m:
+            end_word()
+            idx += m.end()
+            if command[idx:idx + 1] == "&":
+                # 2>&1・>&2 等のハンドルの複製
+                dup = re.match(r"&[0-9]", command[idx:])
+                idx += dup.end() if dup else 1
+                continue
+            pending = m.group(1)
+            continue
+        if c.isspace():
+            end_word()
+        else:
+            buf.append(c)
+            in_word = True
+        idx += 1
+    end_word()
+    parts.append((words, redirects))
+    return parts
+
+
 def collect_cmd_exe(args: list, cwd: str | None, findings: Findings) -> None:
     """cmd /c 以降のコマンドから削除・上書きの対象と読み取りを拾う."""
-    for part in re.split(r"&&|\|\||[&|]", " ".join(args)):
-        words = [w[0] or w[1] for w in re.findall(r'"([^"]*)"|(\S+)', part)]
+    for words, redirects in split_cmd_exe(" ".join(args)):
+        for op, text in redirects:
+            resolved = resolve_path(text, cwd, "powershell")
+            if resolved not in (UNKNOWN, SPECIAL):
+                findings.writes.append(("cmd", text, resolved, OVERWRITE if op == ">" else CREATE))
         if not words:
             continue
         sub = command_basename(words[0])
         paths: list = []
-        redirect_kind = None
         for text in words[1:]:
-            if text in (">", ">>"):
-                redirect_kind = OVERWRITE if text == ">" else CREATE
-                continue
-            if text.startswith(">"):
-                redirect_kind = CREATE if text.startswith(">>") else OVERWRITE
-                text = text.lstrip(">")
             if is_cmd_switch(text):
                 continue  # /s /q 等のスイッチ
             resolved = resolve_path(text, cwd, "powershell")
             if resolved in (UNKNOWN, SPECIAL):
-                redirect_kind = None
-                continue
-            if redirect_kind:
-                findings.writes.append(("cmd", text, resolved, redirect_kind))
-                redirect_kind = None
                 continue
             paths.append((text, resolved))
         switches = {w.lower() for w in words[1:] if is_cmd_switch(w)}
@@ -1917,7 +2045,7 @@ def copy_dest_entries(name: str, dest_raw: str, srcs: list, cwd: str | None, dia
             entries.append((name, dest_raw, target, OVERWRITE))
     if truncated:
         entries.append((name, dest_raw, glob_base(dest), UNDECIDABLE))
-    return entries
+    return mark_git_bash_mounts(entries, dialect)
 
 
 def short_option_values(args: list, letter: str) -> list:
@@ -2272,7 +2400,7 @@ def analyze_inline(cmd: str, args: list, stdin_codes: list, cwd: str | None, fin
         for c in shell_inline_code(args) + stdin_codes:
             analyze_bash(c, cwd, findings, depth + 1)
     elif cmd in POWERSHELL_COMMANDS:
-        for c in powershell_inline_code(args):
+        for c in powershell_inline_code(cmd, args, stdin_codes):
             analyze_powershell(c, cwd, findings, depth + 1)
     elif cmd in CMD_COMMANDS:
         collect_cmd_exe(cmd_exe_args(args), cwd, findings)
@@ -2340,14 +2468,61 @@ def cmd_exe_args(args: list) -> list:
     return []
 
 
-def powershell_inline_code(args: list) -> list:
-    codes = []
+# Windows PowerShell 5.1（powershell.exe）の起動スイッチ（正式名, 省略できる最短の綴り, 別名, 種別）．
+# 先に並べたものほど優先する（-c・-co は -Command，-e は -EncodedCommand．5.1 の解釈に合わせる）．
+# 種別: command（以降がコード）・file（スクリプトファイル．コードは無い）・encoded（Base64．解析しない）・value（値を取る）
+POWERSHELL51_SWITCHES = (
+    ("command", "c", (), "command"),
+    ("file", "f", (), "file"),
+    ("encodedcommand", "e", ("ec",), "encoded"),
+    ("executionpolicy", "ex", ("ep",), "value"),
+    ("windowstyle", "w", (), "value"),
+    ("version", "v", (), "value"),
+    ("inputformat", "i", ("if",), "value"),
+    ("outputformat", "o", ("of",), "value"),
+    ("psconsolefile", "ps", (), "value"),
+    ("configurationname", "config", (), "value"),
+    ("encodedarguments", "encodeda", ("ea",), "value"),
+)
+
+
+def powershell51_switch_kind(name: str) -> str | None:
+    """powershell.exe の起動スイッチ name（先頭の - / を除いた小文字）の種別を返す．値を取らないものは None."""
+    for full, shortest, aliases, kind in POWERSHELL51_SWITCHES:
+        if name in aliases or (full.startswith(name) and len(name) >= len(shortest)):
+            return kind
+    return None
+
+
+def powershell_inline_code(cmd: str, args: list, stdin_codes: list) -> list:
+    """pwsh・powershell の -Command 等で渡したコードを返す．-Command - なら標準入力のコード（stdin_codes）を返す.
+
+    Windows PowerShell 5.1（powershell）は -Command が無くても，起動スイッチを除いた最初の引数以降を
+    コードとして実行し，/Command・-Co のような書き方も受け付ける．pwsh（7 系）は最初の引数を -File として扱うので，
+    pwsh には -Command の綴りの判定だけを使う．
+    """
+    if cmd == "powershell":
+        idx = 0
+        while idx < len(args):
+            a = args[idx]
+            if a[:1] not in ("-", "/") or a.startswith("--") or len(a) < 2:
+                break  # 最初の引数以降がコード（--Command も 5.1 はコードとして読む）
+            name, sep, attached = a[1:].lower().partition(":")
+            kind = powershell51_switch_kind(name)
+            if kind == "command":
+                rest = ([a[len(a) - len(attached):]] if attached else []) + args[idx + 1:]
+                return stdin_codes if rest == ["-"] else ([" ".join(rest)] if rest else [])
+            if kind in ("file", "encoded"):
+                return []
+            idx += 2 if kind == "value" and not sep else 1
+        rest = args[idx:]
+        return stdin_codes if rest == ["-"] else ([" ".join(rest)] if rest else [])
     for idx, a in enumerate(args):
         low = a.lower()
-        if low in ("-c", "-command", "-com", "-comm", "-comma", "-comman") and idx + 1 < len(args):
-            codes.append(" ".join(args[idx + 1:]))
-            break
-    return codes
+        if low in ("-c", "-co", "-command", "-com", "-comm", "-comma", "-comman") and idx + 1 < len(args):
+            rest = args[idx + 1:]
+            return stdin_codes if rest == ["-"] else [" ".join(rest)]
+    return []
 
 
 # ---------------------------------------------------------------------------
@@ -2357,6 +2532,7 @@ def parse_ps_args(args: list) -> tuple:
     """PowerShell の引数を (位置引数のリスト, {パラメーター名: [値, ...]}) に分ける.
 
     switch パラメーター（-Force・-Append 等）は値の無いキー（空リスト）として入れる．
+    -Append:$false のように `:` で値を付けた switch は，その値をリストに入れる（ps_switch_on で判定する）．
     """
     positional: list = []
     named: dict = {}
@@ -2368,6 +2544,10 @@ def parse_ps_args(args: list) -> tuple:
             value = None
             if ":" in name:
                 name, value = name.split(":", 1)
+                if not value and idx + 1 < len(args):
+                    # -Append: $false のように `:` の後に空白を挟んだ値は次の語
+                    value = args[idx + 1]
+                    idx += 1
             name = canonical_ps_param(name.lower())
             if value is None and name in PS_VALUE_PARAMS and idx + 1 < len(args):
                 value = args[idx + 1]
@@ -2380,6 +2560,14 @@ def parse_ps_args(args: list) -> tuple:
         positional.append(a)
         idx += 1
     return positional, named
+
+
+def ps_switch_on(named: dict, name: str) -> bool:
+    """switch パラメーター name が有効か（指定があり，`:` で付けた値が $false・0 でないか）を判定する."""
+    if name not in named:
+        return False
+    values = named[name]
+    return not values or values[-1].strip().lower() not in ("$false", "0")
 
 
 def canonical_ps_param(name: str) -> str:
@@ -2423,7 +2611,7 @@ def write_targets_ps(cmd: str, args: list, cwd: str | None) -> list:
     if cmd in PS_OVERWRITE_FIRST:
         return entries(targets(True), OVERWRITE)
     if cmd in PS_OVERWRITE_UNLESS_APPEND:
-        append = "append" in named or "noclobber" in named
+        append = ps_switch_on(named, "append") or ps_switch_on(named, "noclobber")
         return entries(targets(True), CREATE if append else OVERWRITE)
     if cmd in PS_NEW_ITEM:
         paths = targets(True)
@@ -2556,6 +2744,8 @@ def destructive_reason(kind: str, raw: str, resolved: str, policy: Policy, name:
         return "ファイルの削除（移動を含む）"
     if kind == UNDECIDABLE:
         return "削除・上書き（ワイルドカードの一致が多すぎて対象を確定できません）"
+    if kind == UNVERIFIABLE:
+        return "上書き（Git Bash のマウント先で，既存ファイルかどうかを確認できません）"
     if os.path.lexists(resolved):
         return "既存ファイルの上書き"
     return None  # 存在しないパスへの書き込みは新規作成なので許可する
@@ -2658,7 +2848,8 @@ def check_file_tool(tool_name: str, tool_input: dict, cwd: str, policy: Policy) 
         if not isinstance(raw, str) or not raw:
             continue
         # ファイル操作ツールはワイルドカードを展開しない（文字どおりの名前）．`..` だけ要素をたどって解決する
-        for _, _, resolved, entry_kind in path_entries(tool_name, raw, cwd, "bash", kind, wildcards=False):
+        for _, _, resolved, entry_kind in path_entries(tool_name, raw, cwd, "bash", kind, wildcards=False,
+                                                       git_bash_mounts=False):
             if resolved in (UNKNOWN, SPECIAL):
                 continue
             entry = policy.denied_entry(resolved)

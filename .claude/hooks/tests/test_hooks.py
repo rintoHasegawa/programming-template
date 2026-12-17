@@ -2124,12 +2124,18 @@ class _WindowsRootRelativeCases:
 
     def test_resolve_root_relative_not_joined_with_cwd(self):
         with self.simulate():
-            for token, dialect in (("/tmp/some-dir", "bash"), ("/tmp/some-dir", "powershell"),
-                                   ("\\tmp\\some-dir", "powershell"), ("\\tmp\\some-dir", "bash")):
-                with self.subTest(token=token, dialect=dialect):
-                    resolved = self.rra.resolve_path(token, self.repo, dialect)
+            for token in ("/tmp/some-dir", "\\tmp\\some-dir"):
+                with self.subTest(token=token, dialect="bash"):
+                    resolved = self.rra.resolve_path(token, self.repo, "bash")
                     self.assertEqual(resolved, "\\tmp\\some-dir")
                     self.assertTrue(self.rra.is_temp_path(resolved), resolved)
+            # PowerShell・cmd の /tmp・\tmp はカレントドライブ直下（Issue #102）．cwd とは結合せず，ドライブだけを付ける
+            drive = os.path.splitdrive(self.repo)[0]
+            for token in ("/tmp/some-dir", "\\tmp\\some-dir"):
+                with self.subTest(token=token, dialect="powershell"):
+                    resolved = self.rra.resolve_path(token, self.repo, "powershell")
+                    self.assertEqual(os.path.normcase(resolved), os.path.normcase(drive + "\\tmp\\some-dir"))
+                    self.assertFalse(self.rra.is_temp_path(resolved), resolved)
             # cwd が無くても（cwd 不明でも）絶対パスとして解決できる
             self.assertEqual(self.rra.resolve_path("/tmp/some-dir", None, "bash"), "\\tmp\\some-dir")
 
@@ -2140,14 +2146,15 @@ class _WindowsRootRelativeCases:
             self.assertEqual(os.path.normcase(self.rra.resolve_path("..\\file.txt", self.sub, "powershell")),
                              os.path.normcase(os.path.join(self.repo, "file.txt")))
 
-    def test_rm_rf_tmp_allowed(self):
+    def test_rm_rf_tmp_allowed_in_bash_denied_in_powershell(self):
+        """Bash の /tmp は一時ディレクトリとして許可し，PowerShell の /tmp・\\tmp はカレントドライブ直下として拒否する（Issue #102）."""
         with self.simulate():
             for cmd in ("rm -rf /tmp/some-dir", "rm -rf /tmp/some-dir/sub", "echo x > /tmp/some-file"):
                 with self.subTest(cmd):
                     self.assertAllowed(self.bash(cmd), cmd)
             for cmd in ("Remove-Item /tmp/some-dir -Recurse -Force", "Remove-Item \\tmp\\some-dir -Recurse"):
                 with self.subTest(cmd):
-                    self.assertAllowed(self.ps(cmd), cmd)
+                    self.assertDenied(self.ps(cmd), cmd)
 
     def test_tmp_escape_still_denied(self):
         """/tmp/.. による脱出は温存しない（絶対パス扱いにしても一時ディレクトリ判定を緩めない）."""
@@ -6251,6 +6258,370 @@ class TestRestrictCdTrackingLimits(RestrictSandboxMixin, unittest.TestCase):
         cds = "; ".join(f"cd __missing_{i}__" for i in range(12))
         cmd = f'cd "{out}/__missing_root__"; {cds}; rm -rf "{repo}/build"'
         self.assertAllowed(self.bash(cmd), cmd)
+
+
+class TestSplitCmdExe(unittest.TestCase):
+    """Issue #102: cmd.exe のコマンドの分割（リダイレクトの切り出し）．文字列だけの処理なので全 OS で実行する."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.rra = _load_restrict()
+
+    def split(self, command: str) -> list:
+        return [(list(words), list(redirects)) for words, redirects in self.rra.split_cmd_exe(command)]
+
+    def test_redirect_without_space(self):
+        self.assertEqual(self.split("echo hi>out.txt"), [(["echo", "hi"], [(">", "out.txt")])])
+        self.assertEqual(self.split("type nul>out.txt"), [(["type", "nul"], [(">", "out.txt")])])
+        self.assertEqual(self.split("echo hi>>log.txt"), [(["echo", "hi"], [(">>", "log.txt")])])
+
+    def test_redirect_with_space(self):
+        self.assertEqual(self.split("echo hi > out.txt"), [(["echo", "hi"], [(">", "out.txt")])])
+        self.assertEqual(self.split("echo hi >> out.txt"), [(["echo", "hi"], [(">>", "out.txt")])])
+
+    def test_numbered_redirect(self):
+        self.assertEqual(self.split("dir 2>err.txt"), [(["dir"], [(">", "err.txt")])])
+        self.assertEqual(self.split("dir 1>out.txt"), [(["dir"], [(">", "out.txt")])])
+        self.assertEqual(self.split("dir 1> out.txt"), [(["dir"], [(">", "out.txt")])])
+        self.assertEqual(self.split("dir 1>>out.txt"), [(["dir"], [(">>", "out.txt")])])
+
+    def test_number_inside_word_is_part_of_word(self):
+        """語の途中の数字（hi2>x の 2）は番号ではなく語の一部."""
+        self.assertEqual(self.split("echo hi2>out.txt"), [(["echo", "hi2"], [(">", "out.txt")])])
+
+    def test_quoted_target(self):
+        self.assertEqual(self.split('echo hi>"out dir\\x.txt"'), [(["echo", "hi"], [(">", "out dir\\x.txt")])])
+        self.assertEqual(self.split('echo hi> "x.txt"'), [(["echo", "hi"], [(">", "x.txt")])])
+
+    def test_handle_duplication_has_no_target(self):
+        self.assertEqual(self.split("dir 2>&1"), [(["dir"], [])])
+        self.assertEqual(self.split("dir >&2"), [(["dir"], [])])
+        self.assertEqual(self.split("dir >out.txt 2>&1"), [(["dir"], [(">", "out.txt")])])
+
+    def test_escaped_and_quoted_gt_are_not_redirects(self):
+        self.assertEqual(self.split("echo a^>b"), [(["echo", "a>b"], [])])
+        self.assertEqual(self.split('echo "a>b"'), [(["echo", "a>b"], [])])
+        self.assertEqual(self.split("echo a^&b"), [(["echo", "a&b"], [])])
+
+    def test_command_separators(self):
+        self.assertEqual(self.split("echo a>>log & del x"), [(["echo", "a"], [(">>", "log")]), (["del", "x"], [])])
+        parts = self.split("a && b || c | d & e")
+        self.assertEqual([words for words, _ in parts], [["a"], ["b"], ["c"], ["d"], ["e"]])
+        self.assertEqual(self.split('echo "a & b"'), [(["echo", "a & b"], [])])
+
+
+@unittest.skipUnless(os.name == "nt", "cmd.exe のリダイレクト（cmd /c）は Windows にしか存在しない")
+class TestRestrictCmdExeRedirect(RestrictSandboxMixin, unittest.TestCase):
+    """Issue #102: cmd /c の空白無し・番号付き・クォート付きのリダイレクトによる既存ファイルの上書きを拒否すること."""
+
+    def test_overwrite_existing_denied(self):
+        ex = self.existing
+        cases = [
+            f'cmd /c "echo hi>{ex}"',
+            f'cmd /c "type nul>{ex}"',
+            f'cmd /c "dir 2>{ex}"',
+            f'cmd /c "dir 1>{ex}"',
+            f'cmd /c "dir 1> {ex}"',
+            f'cmd /c "echo hi>""{ex}"""',
+            f'cmd /c "echo hi > {ex}"',
+            f'cmd /c "echo a & echo hi>{ex}"',
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertDenied(self.ps(cmd), cmd)
+
+    def test_quoted_target_denied(self):
+        ex = self.existing
+        for cmd in (f"cmd /c 'echo hi>\"{ex}\"'", f"cmd /c 'type nul> \"{ex}\"'"):
+            with self.subTest(cmd):
+                self.assertDenied(self.ps(cmd), cmd)
+
+    def test_overwrite_existing_from_bash_denied(self):
+        ex = self.existing
+        for cmd in (f'cmd //c "echo hi>{ex}"', f'cmd //c "type nul 2>{ex}"', f'cmd /c "echo hi>{ex}"'):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_not_overwrite_allowed(self):
+        ex = self.existing
+        cases = [
+            'cmd /c "dir 2>&1"',
+            'cmd /c "echo hi >nul"',
+            'cmd /c "echo hi>nul 2>nul"',
+            'cmd /c "dir >nul 2>&1"',
+            f'cmd /c "echo a^>{ex}"',
+            f"cmd /c 'echo \"a>{ex}\"'",
+            f'cmd /c "echo hi>>{ex}"',
+            f'cmd /c "echo hi 1>>{ex}"',
+            f'cmd /c "echo hi>{self.missing}"',
+            'cmd /c "echo hi > out.txt"',
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertAllowed(self.ps(cmd), cmd)
+
+
+class TestRestrictWindowsPowerShell51(RestrictSandboxMixin, unittest.TestCase):
+    """Issue #102: Windows PowerShell 5.1（powershell）の位置引数・省略形・/Command・-Command - のコードも解析すること.
+
+    コマンド文字列の解析だけで決まる判定なので全 OS で実行する（パスはサンドボックスの外）．
+    """
+
+    def test_positional_command_denied(self):
+        d = _fwd(os.path.join(self.out, "other"))
+        cases = [
+            f'powershell Remove-Item -Recurse "{d}"',
+            f'powershell.exe Remove-Item -Recurse "{d}"',
+            f"powershell \"Remove-Item -Recurse '{d}'\"",
+            f'powershell -NoProfile Remove-Item -Recurse "{d}"',
+            f'powershell -NoProfile -NonInteractive Remove-Item -Recurse "{d}"',
+            f"powershell -Co \"Remove-Item -Recurse '{d}'\"",
+            f"powershell -c \"Remove-Item -Recurse '{d}'\"",
+            f"powershell /Command \"Remove-Item -Recurse '{d}'\"",
+            f'powershell -ep Bypass Remove-Item -Recurse "{d}"',
+            f'powershell -ExecutionPolicy Bypass -WindowStyle Hidden Remove-Item -Recurse "{d}"',
+            f'powershell -ExecutionPolicy:Bypass Remove-Item -Recurse "{d}"',
+            f'powershell -NoProfile Set-Content "{_fwd(self.existing)}" x',
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_positional_command_from_powershell_denied(self):
+        d = _fwd(os.path.join(self.out, "other"))
+        for cmd in (f"powershell -NoProfile Remove-Item -Recurse '{d}'", f"powershell -Co \"Remove-Item -Recurse '{d}'\""):
+            with self.subTest(cmd):
+                self.assertDenied(self.ps(cmd), cmd)
+
+    def test_command_dash_stdin_denied(self):
+        d = _fwd(os.path.join(self.out, "other"))
+        cases = [
+            f"powershell -Command - <<'EOF'\nRemove-Item -Recurse '{d}'\nEOF",
+            f"powershell -NoProfile -Command - <<EOF\nRemove-Item -Recurse '{d}'\nEOF",
+            f"powershell -Command - <<< \"Remove-Item -Recurse '{d}'\"",
+            f"pwsh -Command - <<'EOF'\nRemove-Item -Recurse '{d}'\nEOF",
+            f"pwsh -c - <<< \"Remove-Item -Recurse '{d}'\"",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_file_and_encoded_allowed(self):
+        d = _fwd(os.path.join(self.out, "other"))
+        cases = [
+            "powershell -File x.ps1",
+            f'powershell -NoProfile -File x.ps1 -Path "{d}"',
+            f'powershell -ExecutionPolicy Bypass -File x.ps1 Remove-Item -Recurse "{d}"',
+            "powershell -EncodedCommand AAAA",
+            "powershell -ec AAAA",
+            "pwsh script.ps1",
+            f'pwsh -NoProfile script.ps1 "{d}"',
+            "powershell Get-ChildItem",
+            "powershell -Command Get-Date",
+            f'powershell Get-Content "{_fwd(self.existing)}"',
+            "powershell -NoProfile Remove-Item -Recurse build",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_pwsh_positional_is_file(self):
+        """pwsh（7 系）は最初の位置引数を -File として扱うので，コードとして解析しない（Issue #102 の方針）."""
+        d = _fwd(os.path.join(self.out, "other"))
+        self.assertAllowed(self.bash(f'pwsh -NoProfile Remove-Item -Recurse "{d}"'))
+        self.assertDenied(self.bash(f"pwsh -Command \"Remove-Item -Recurse '{d}'\""))
+        self.assertDenied(self.bash(f"pwsh -Co \"Remove-Item -Recurse '{d}'\""))
+
+
+class TestRestrictPowerShellSwitchFalse(RestrictSandboxMixin, unittest.TestCase):
+    """Issue #102: -Append:$false・-NoClobber:$false は指定が無いものとして上書きと判定すること（全 OS）."""
+
+    def test_switch_false_overwrite_existing_denied(self):
+        ex = _fwd(self.existing)
+        cases = [
+            f"'x' | Out-File -Append:$false '{ex}'",
+            f"'x' | Out-File -FilePath '{ex}' -Append:$false",
+            f"'x' | Out-File -Append:0 '{ex}'",
+            f"'x' | Out-File -Append: $false '{ex}'",
+            f"'x' | Out-File -NoClobber:$false '{ex}'",
+            f"'x' | Out-File -Append:$FALSE '{ex}'",
+            f"'x' | Tee-Object -Append:$false '{ex}'",
+            f"'x' | Tee-Object -FilePath '{ex}' -Append:$false",
+            f"Get-Process | Export-Csv -Append:$false '{ex}'",
+            f"Get-Process | Export-Csv -NoClobber:$false '{ex}'",
+            f"Get-Process | Export-Clixml -NoClobber:$false '{ex}'",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertDenied(self.ps(cmd), cmd)
+
+    def test_switch_on_allowed(self):
+        ex = _fwd(self.existing)
+        cases = [
+            f"'x' | Out-File -Append '{ex}'",
+            f"'x' | Out-File -Append:$true '{ex}'",
+            f"'x' | Out-File -Append: $true '{ex}'",
+            f"'x' | Out-File -NoClobber '{ex}'",
+            f"'x' | Out-File -NoClobber:$true '{ex}'",
+            f"'x' | Tee-Object -Append '{ex}'",
+            f"Get-Process | Export-Csv -Append '{ex}'",
+            f"Get-Process | Export-Clixml -NoClobber '{ex}'",
+            f"'x' | Out-File -Append:$false '{_fwd(self.missing)}'",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertAllowed(self.ps(cmd), cmd)
+
+    def test_ps_switch_on(self):
+        on = self.rra.ps_switch_on
+        self.assertFalse(on({}, "append"))
+        self.assertTrue(on({"append": []}, "append"))
+        self.assertTrue(on({"append": ["$true"]}, "append"))
+        self.assertFalse(on({"append": ["$false"]}, "append"))
+        self.assertFalse(on({"append": ["$False"]}, "append"))
+        self.assertFalse(on({"append": ["0"]}, "append"))
+
+
+@unittest.skipUnless(os.name == "nt", "Git Bash のマウント先（/etc・/usr 等が Git のインストール先を指す）は Windows ホストのみ")
+class TestRestrictGitBashMountsOnWindows(RestrictSandboxMixin, unittest.TestCase):
+    """Issue #102: Windows の Bash でドライブに変換されない / 始まりのパスへの上書きは拒否すること."""
+
+    def test_overwrite_mount_denied(self):
+        for cmd in ("echo x > /etc/bash.bashrc", "cp evil /usr/bin/ls", "echo x > /mingw64/bin/zz_issue102",
+                    "echo x >| /etc/zz_issue102", "tee /etc/zz_issue102 < /dev/null",
+                    "bash -c 'echo x > /etc/bash.bashrc'"):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_not_overwrite_allowed(self):
+        for cmd in ("echo x > /dev/null", "echo x 2>/dev/null", "echo x > /tmp/x", "cp file.txt /tmp/x",
+                    "echo x >> /etc/zz_issue102", "tee -a /etc/zz_issue102 < /dev/null", "mkdir -p /etc/zz_issue102",
+                    "cat /etc/hosts", f'echo x > "{_gitbash(self.missing)}"'):
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_drive_paths_unchanged(self):
+        """/c/... はドライブに変換されるので，従来どおり既存かどうかで判定する."""
+        self.assertDenied(self.bash(f'echo x > "{_gitbash(self.existing)}"'))
+        self.assertAllowed(self.bash(f'echo x > "{_gitbash(self.missing)}"'))
+
+    def test_file_tools_not_affected(self):
+        """Write 等のファイル操作ツールのパスは対象外（新規作成として従来どおり判定する）."""
+        path = "/etc/zz_issue102_new.txt"
+        if os.path.lexists(path):
+            self.skipTest(f"{path} がカレントドライブに存在する")
+        self.assertAllowed(self.tool("Write", {"file_path": path, "content": ""}))
+
+    def test_powershell_root_relative_not_mount(self):
+        """PowerShell の /etc/x はカレントドライブ直下なので，存在しなければ新規作成として許可する."""
+        if os.path.lexists("/etc/zz_issue102_new.txt"):
+            self.skipTest("カレントドライブに /etc/zz_issue102_new.txt が存在する")
+        self.assertAllowed(self.ps("Set-Content /etc/zz_issue102_new.txt x"))
+
+
+class TestGitBashMountPosixHost(unittest.TestCase):
+    """Issue #102: マウント先の扱いは Windows ホストだけ．POSIX ホストでは / 始まりは本物の絶対パス（全 OS）."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.rra = _load_restrict()
+
+    def test_not_mount_on_posix(self):
+        with _simulate_posix_host(self.rra):
+            for path in ("/etc/x", "/usr/bin/ls", "/tmp/x"):
+                with self.subTest(path):
+                    self.assertFalse(self.rra.is_git_bash_mount(path))
+
+    @unittest.skipIf(os.name == "nt", "POSIX の実ファイルシステムで新規作成が許可されることを確かめる")
+    def test_new_file_under_root_allowed_on_posix(self):
+        path = "/zz_issue102_no_such_dir/file"
+        if os.path.lexists(os.path.dirname(path)):
+            self.skipTest("確認用のパスが存在する")
+        reason = self.rra.check_bash_command(f"echo x > {path}", REPO_ROOT, repo_root=REPO_ROOT, deny_read=[])
+        self.assertIsNone(reason, reason)
+
+
+@unittest.skipUnless(os.name == "nt", "PowerShell・cmd.exe の /tmp がカレントドライブ直下を指すのは Windows のみ")
+class TestRestrictPowerShellTmpOnWindows(RestrictSandboxMixin, unittest.TestCase):
+    """Issue #102: Windows の PowerShell・cmd の /tmp・\\tmp は一時ディレクトリとみなさないこと."""
+
+    def test_powershell_and_cmd_tmp_denied(self):
+        for cmd in ("Remove-Item -Recurse /tmp/proj", "Remove-Item -Recurse \\tmp\\proj", "Remove-Item /tmp/proj",
+                    'cmd /c "rd /s /q \\tmp\\proj"', 'cmd /c "rd /s /q /tmp/proj"'):
+            with self.subTest(cmd):
+                self.assertDenied(self.ps(cmd), cmd)
+
+    def test_powershell_tmp_from_bash_denied(self):
+        for cmd in ('powershell -Command "Remove-Item -Recurse /tmp/proj"', "pwsh -c 'Remove-Item -Recurse /tmp/proj'"):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_bash_tmp_and_native_temp_still_allowed(self):
+        self.assertAllowed(self.bash("rm -rf /tmp/proj"))
+        self.assertAllowed(self.ps("Remove-Item -Recurse $env:TEMP\\proj"))
+
+
+@unittest.skipIf(os.name == "nt", "Linux・macOS の pwsh では /tmp が本物の一時ディレクトリ")
+class TestRestrictPowerShellTmpOnPosix(RestrictSandboxMixin, unittest.TestCase):
+    """Issue #102: Linux・macOS の pwsh の /tmp は今までどおり一時ディレクトリとして許可すること."""
+
+    def test_pwsh_tmp_allowed(self):
+        for cmd in ("Remove-Item -Recurse /tmp/proj", "Remove-Item /tmp/proj -Recurse -Force"):
+            with self.subTest(cmd):
+                self.assertAllowed(self.ps(cmd), cmd)
+
+
+@unittest.skipUnless(os.name == "nt", "cmd //c・Git Bash のマウント先・ドライブ付きパス等 Windows ホスト固有の入力を含む")
+class TestRestrictIssue102NoFalseDeny(RestrictSandboxMixin, unittest.TestCase):
+    """Issue #102 の修正で誤 DENY が増えていないこと（実装時の確認入力 30 件を固定する）."""
+
+    def test_bash_allowed(self):
+        ex = _fwd(self.existing)
+        cases = [
+            'cmd //c "dir 2>&1"',
+            'cmd //c "echo hi>nul 2>nul"',
+            'cmd //c "echo hi > out.txt"',
+            'cmd //c "echo hi>out.txt 2>&1"',
+            "echo x > /dev/null 2>&1",
+            "echo x 2>/dev/null >/dev/stderr",
+            "echo x > /tmp/x",
+            "cp a.txt /tmp/b.txt",
+            "cd /tmp && echo x > y",
+            "mkdir -p /etc/zz_new",
+            "echo x >> /etc/zz_new",
+            f"powershell -NoProfile -File x.ps1 -Path {ex}",
+            "powershell -ExecutionPolicy Bypass -File C:/x.ps1",
+            "powershell Get-ChildItem C:/Users",
+            "powershell -Command Get-Date",
+            "pwsh -NoProfile -File s.ps1",
+            "pwsh script.ps1",
+            f'powershell -NoProfile "Get-Content {ex}"',
+            "powershell -EncodedCommand AAAA",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_powershell_allowed(self):
+        ex = _fwd(self.existing)
+        cases = [
+            'cmd /c "echo hi >nul 2>&1"',
+            'cmd /c "echo a^>b > out.txt"',
+            f"'x' | Out-File -Append {ex}",
+            f"'x' | Out-File -Append:$true {ex}",
+            f"'x' | Out-File -Append: $true {ex}",
+            f"'x' | Out-File -NoClobber {ex}",
+            "Set-Content $env:TEMP\\x.txt hi",
+            "Remove-Item $env:TEMP\\zz -Recurse",
+            "Set-Content .\\out.txt hi",
+            "Get-Content /etc/hosts",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertAllowed(self.ps(cmd), cmd)
+
+    def test_write_tool_tmp_allowed(self):
+        self.assertAllowed(self.tool("Write", {"file_path": "/tmp/x.txt", "content": ""}))
 
 
 if __name__ == "__main__":
