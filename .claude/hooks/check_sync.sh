@@ -29,8 +29,30 @@ git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 0
 # origin が未設定なら静かにスキップ (個人 clone・ローカル実験用途)
 git remote get-url origin >/dev/null 2>&1 || exit 0
 
+# fetch を打ち切るコマンドを選ぶ. timeout は GNU coreutils のコマンドで macOS 標準には無いため,
+# timeout → gtimeout (Homebrew の coreutils) の順に, 実際に `<cmd> 1 true` が成功するものを使う
+# (名前だけで選ぶと Windows の timeout.exe 等, 書式の違う同名コマンドを拾って fetch が毎回失敗する).
+# どちらも使えなければ打ち切りなしで fetch する (settings.json の SessionStart の timeout が上限になる).
+pick_timeout() {
+  local cmd
+  for cmd in timeout gtimeout; do
+    if command -v "$cmd" >/dev/null 2>&1 && "$cmd" 1 true >/dev/null 2>&1 </dev/null; then
+      echo "$cmd"
+      return 0
+    fi
+  done
+  return 1
+}
+
 # fetch (5 秒で打ち切り). 失敗 = オフライン等. 警告だけ出して継続.
-if ! timeout 5 git fetch --quiet origin 2>/dev/null; then
+# 打ち切りコマンドがあれば位置パラメータで前置する (bash 3.2 でも使えるよう配列は使わない).
+fetch_origin() {
+  set -- git fetch --quiet origin
+  [ -n "$TIMEOUT_CMD" ] && set -- "$TIMEOUT_CMD" 5 "$@"
+  "$@" 2>/dev/null
+}
+TIMEOUT_CMD=$(pick_timeout)
+if ! fetch_origin; then
   emit "[sync-check] origin への fetch に失敗 — オフラインの可能性"
   exit 0
 fi

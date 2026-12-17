@@ -22,6 +22,16 @@ tools:
   - Bash(python -m pytest *)
   - Bash(pytest *)
   - Bash(python -m unittest *)
+  - Bash(dart analyze *)
+  - Bash(flutter analyze *)
+  - Bash(cargo build *)
+  - Bash(cargo check *)
+  - Bash(cargo clippy *)
+  - Bash(go build *)
+  - Bash(go vet *)
+  - Bash(python -m mypy *)
+  - Bash(mypy *)
+  - Bash(ruff check *)
   - Bash(ls *)
   - Bash(cat *)
 ---
@@ -50,7 +60,7 @@ tools:
    - 複雑すぎるロジックの簡素化
    - 不要なコードの削除
    - プロジェクトの規約への準拠
-6. **テストを再実行する**: 全テストが通ることを確認する
+6. **テストを再実行する**: 全テストが通ることを確認する．ビルド／型チェック／リンタのコマンドを渡された場合（`/auto-refactor` の検証スイート等）は，それらも再実行して通ることを確認する
 
 ※ テスト（手順 4・6）は，失敗したテストと集計だけが出る形で実行する（全出力はそのままコンテキストに入るため）．`docs/02_ENV/ENV_04_開発コマンド.md` に簡潔表示のコマンドがあればそれを使い，無ければテストランナーの簡潔表示オプションを使う（例: `pytest -q`，`cargo test --quiet`，`dart test --reporter failures-only`，`vitest --reporter=dot`）．詳細な出力は，失敗の原因を調べるときに，対象のテストに絞って出す．
 7. **リファクタリングサマリーを出力する**
