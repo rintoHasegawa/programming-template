@@ -12,7 +12,7 @@ on:
       - "CLAUDE.md"
       - "README.md"
       - ".gitignore"
-      - ".github/workflows/**"
+      - ".github/**"
   pull_request:
     paths:
       - ".claude/**"
@@ -20,7 +20,7 @@ on:
       - "CLAUDE.md"
       - "README.md"
       - ".gitignore"
-      - ".github/workflows/**"
+      - ".github/**"
   workflow_dispatch:
 
 permissions:
