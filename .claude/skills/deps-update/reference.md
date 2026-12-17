@@ -45,9 +45,11 @@ git status --short                                          # 空であること
 git branch --show-current                                   # 開始時のブランチを控える
 gh api repos/{owner}/{repo}/vulnerability-alerts            # 204 なら Dependabot alerts 有効（404 なら無効）
 gh api repos/{owner}/{repo}/automated-security-fixes        # {"enabled":true,...} なら security updates 有効
-test -f .github/dependabot.yml && echo "dependabot.yml: あり" || echo "dependabot.yml: なし"
+test -f .github/dependabot.yml                             # 終了コード 0 なら dependabot.yml あり，1 なら なし
 ls .github/workflows/*.yml 2>/dev/null                      # CI の有無
 ```
+
+※ 本書のコマンドは ops-runner の `tools` に挙げたコマンド（`git`・`gh`・`ls`・`test` 等）だけで書く．パイプ先の `grep`・`echo` や `$(...)` による変数への代入は使わず，値の取り出しは `gh` の `--jq`・`-q` で行い，取り出した値（ブランチ名等）は控えておいて次のコマンドに書き込む．Claude Code は `&&`・`|` 等でつないだコマンドを部分ごとに許可を判定し，1 つでも許可されていない部分があると確認を求めるため（[Configure permissions「Compound commands」](https://code.claude.com/docs/en/permissions#compound-commands)），無人の処理が止まりうる．
 
 ## PR の収集 (Collect PRs)
 
@@ -59,16 +61,14 @@ gh pr list --author app/dependabot --state open --limit 100 \
 - 個別の詳細: `gh pr view <番号> --json number,title,body,mergeable,mergeStateStatus,statusCheckRollup,files,commits`
 - チェック状況: `gh pr checks <番号>`（CI が無いリポジトリでは何も返らない）
 - 変更ファイル: `gh pr diff <番号> --name-only`（マニフェストとロックファイルだけのはず．それ以外が含まれていたら報告に回す）
-- 本スキルが既にコメント済みか: `gh pr view <番号> --json comments -q '.comments[].body' | grep -c "<!-- deps-update -->"`
+- 本スキルが既にコメント済みか: `gh pr view <番号> --json comments -q '[.comments[].body | select(contains("<!-- deps-update -->"))] | length'`（1 以上ならコメント済み）
 
 ## alert の収集 (Collect Alerts)
 
 GraphQL で「紐づく PR」と「PR を作れなかった理由」まで一度に取る（REST の `/dependabot/alerts` には PR との紐づけが無い）．
 
 ```bash
-OWNER=$(gh repo view --json owner -q .owner.login)
-REPO=$(gh repo view --json name -q .name)
-gh api graphql -f owner="$OWNER" -f repo="$REPO" -f query='
+gh api graphql -F owner='{owner}' -F repo='{repo}' -f query='
 query($owner: String!, $repo: String!) {
   repository(owner: $owner, name: $repo) {
     vulnerabilityAlerts(states: OPEN, first: 100) {
@@ -93,6 +93,7 @@ query($owner: String!, $repo: String!) {
 }'
 ```
 
+- `-F` に渡した `{owner}`・`{repo}` は，`gh` がカレントリポジトリの値で埋める（`gh api --help`）．`-f` では埋められないので `-F` で渡す
 - `dependabotUpdate.pullRequest` があれば，その PR は **security update**
 - `dependabotUpdate.error` があれば，Dependabot は修正 PR を作れなかった（推移的依存・対応外マニフェスト・上限超過等）．`errorType` と `body` を報告に転記する
 - `firstPatchedVersion` が `null` なら修正版が無い
@@ -137,15 +138,14 @@ gh pr checks <番号> --watch --interval 30        # 全チェック完了まで
 CI が無い／CI 待ちに使う．**最新 `main` を取り込んだ状態**で検証し，終わったら必ず元に戻す．push は一切しない．
 
 ```bash
-START_BRANCH=$(git branch --show-current)
 git fetch origin
 gh pr checkout <番号>                               # PR のブランチをローカルに取得して切り替え
-PR_BRANCH=$(git branch --show-current)
+git branch --show-current                           # 出力を PR のブランチ名として控える
 git merge --no-edit origin/main                     # 失敗（コンフリクト）なら: git merge --abort → この PR は見送り（@dependabot rebase）
 # 依存インストール → 検証スイート（ENV_04_開発コマンド.md のコマンド）
-# 例: npm ci && npm test && npm run build / flutter pub get && flutter test && flutter analyze / cargo test / go test ./...
-git checkout "$START_BRANCH"
-git branch -D "$PR_BRANCH"
+# 例: npm ci / npm test / npm run build，flutter pub get / flutter test / flutter analyze，cargo test，go test ./...（1 つずつ実行する）
+git checkout <開始時のブランチ>                     # 「前提の確認」で控えたブランチ名を書く
+git branch -D <PR のブランチ>                       # 上で控えたブランチ名を書く
 git status --short                                  # 空であることを確認
 ```
 
