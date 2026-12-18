@@ -17,6 +17,7 @@ settings.json では async で配線しているため，本フックの成否�
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import subprocess
@@ -91,15 +92,18 @@ def project_name(cwd: str) -> str:
         result = subprocess.run(
             ["git", "-C", cwd, "remote", "get-url", "origin"],
             capture_output=True,
-            text=True,
+            # git は UTF-8 で出力する．ロケール（Windows の cp932 等）で読むと非 ASCII で落ちる
+            encoding="utf-8",
+            errors="replace",
             timeout=GIT_TIMEOUT_SEC,
         )
     except (OSError, subprocess.SubprocessError):
         return folder
-    url = result.stdout.strip().rstrip("/")
+    url = (result.stdout or "").strip().rstrip("/\\")
     if result.returncode != 0 or not url:
         return folder
-    name = url.replace(":", "/").rsplit("/", 1)[-1]
+    # Windows のローカルパスのリモート（C:\Users\<名前>\repo）でパス全体を送らないよう \ も区切りにする
+    name = url.replace("\\", "/").replace(":", "/").rsplit("/", 1)[-1]
     if name.endswith(".git"):  # str.removesuffix は 3.9 以降のため使わない
         name = name[: -len(".git")]
     return name or folder
@@ -124,17 +128,21 @@ def main() -> None:
     payload = {"topic": topic, "title": f"Claude Code ({project})", **notification}
 
     # JSON で送る（ヘッダー送信だと日本語のタイトルが化けるため）
-    server = os.environ.get("NTFY_SERVER", DEFAULT_SERVER).rstrip("/")
-    request = urllib.request.Request(
-        server,
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
+    # 空文字は未設定と同じく既定のサーバーを使う（NTFY_TOPIC と揃える）
+    server = (os.environ.get("NTFY_SERVER") or DEFAULT_SERVER).rstrip("/")
     try:
+        # スキーム無しの URL は Request の生成時に ValueError になるため try の中で作る
+        request = urllib.request.Request(
+            server,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
         with urllib.request.urlopen(request, timeout=SEND_TIMEOUT_SEC):
             pass
-    except OSError:  # URLError・HTTPError・タイムアウトはいずれも OSError の派生
+    # URLError・HTTPError・タイムアウトは OSError，不正な URL は ValueError，
+    # 不正なポート（http.client.InvalidURL 等）は HTTPException の派生
+    except (OSError, ValueError, http.client.HTTPException):
         pass
 
 

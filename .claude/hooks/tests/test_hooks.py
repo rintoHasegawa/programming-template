@@ -863,6 +863,110 @@ class TestNotifyProjectName(TempDirMixin, unittest.TestCase):
         repo = self.repo_with_origin("https://example.com/.git")
         self.assertEqual(self.notify.project_name(repo), "local-folder")
 
+    # --- Issue #103 ---
+    # origin の URL 文字列をそのまま解釈する処理なので，Windows 形式のパスでも全 OS で同じ結果になるべき
+    # （git は remote の URL を検証せずに保存・返却する）
+    def test_windows_local_path_origin_uses_last_component(self):
+        """origin が Windows のローカルパスでも，パス全体（OS のユーザー名等）を出さず末尾の名前だけ使う."""
+        cases = [
+            ("C:\\Users\\alice\\repos\\foo", "foo"),
+            ("C:\\Users\\alice\\repos\\foo\\", "foo"),
+            ("C:\\Users\\alice\\repos\\foo.git", "foo"),
+            ("\\\\server\\share\\foo", "foo"),
+            ("C:/Users/alice/repos/foo", "foo"),
+        ]
+        for url, expected in cases:
+            with self.subTest(url=url):
+                shutil.rmtree(os.path.join(self.work, "local-folder"), ignore_errors=True)
+                repo = self.repo_with_origin(url)
+                name = self.notify.project_name(repo)
+                self.assertEqual(name, expected)
+                self.assertNotIn("alice", name)
+
+    def test_non_ascii_origin_does_not_crash(self):
+        """origin に非 ASCII があってもデコードで落ちず名前が取れる（Windows の cp932 ロケールで落ちていた）."""
+        cases = [
+            ("C:/Users/あ/repo", "repo"),
+            ("https://example.com/ユーザー/リポ.git", "リポ"),
+            ("https://example.com/owner/日本語リポジトリ", "日本語リポジトリ"),
+        ]
+        for url, expected in cases:
+            with self.subTest(url=url):
+                shutil.rmtree(os.path.join(self.work, "local-folder"), ignore_errors=True)
+                repo = self.repo_with_origin(url)
+                self.assertEqual(self.notify.project_name(repo), expected)
+
+    def test_none_stdout_falls_back_to_folder(self):
+        """git の標準出力が取れない（None）場合も落ちずにフォルダ名を返す."""
+        repo = self.repo_with_origin(None)
+        fake = subprocess.CompletedProcess(args=[], returncode=0, stdout=None, stderr=None)
+        with mock.patch.object(self.notify.subprocess, "run", return_value=fake):
+            self.assertEqual(self.notify.project_name(repo), "local-folder")
+
+
+# ---------------------------------------------------------------------------
+# notify.main の送信先（Issue #103: NTFY_SERVER が空・不正でも黙って終了する）
+# ---------------------------------------------------------------------------
+# 外部（ntfy.sh 等）へは送らない．既定サーバーの確認は DEFAULT_SERVER をローカルの一時 HTTP サーバーに
+# 差し替え，不正な値はいずれも接続前（URL の解釈段階）で失敗する値だけを使う．
+class TestNotifyServerSetting(TempDirMixin, unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        sys.path.insert(0, HOOKS_DIR)
+        try:
+            import notify  # noqa: WPS433
+        finally:
+            sys.path.pop(0)
+        cls.notify = notify
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.repo = os.path.join(self.work, "server-test")
+        os.makedirs(self.repo)
+        subprocess.run(["git", "init", "-q", self.repo], check=True, capture_output=True)
+
+    def stdin_for(self, data: dict):
+        return types.SimpleNamespace(buffer=io.BytesIO(json.dumps(data).encode("utf-8")))
+
+    def test_empty_server_uses_default(self):
+        """NTFY_SERVER が空文字なら未設定と同じく既定のサーバー（DEFAULT_SERVER）へ送る."""
+        _Capture.received = []
+        server = http.server.HTTPServer(("127.0.0.1", 0), _Capture)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        local = f"http://127.0.0.1:{server.server_address[1]}"
+        env = {"NTFY_TOPIC": "test-topic", "NTFY_SERVER": ""}
+        try:
+            with mock.patch.dict(os.environ, env), mock.patch.object(
+                self.notify, "DEFAULT_SERVER", local
+            ), mock.patch.object(self.notify.sys, "stdin", self.stdin_for({"hook_event_name": "Stop", "cwd": self.repo})):
+                self.notify.main()
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(len(_Capture.received), 1)
+        payload = json.loads(_Capture.received[0].decode("utf-8"))
+        self.assertEqual(payload["topic"], "test-topic")
+        self.assertEqual(payload["title"], "Claude Code (server-test)")
+
+    def test_invalid_server_values_exit_quietly(self):
+        """スキーム無し・不正ポートの NTFY_SERVER でも例外で落ちず（終了コード 0・スタックトレース無し）終わる."""
+        for value in ("ntfy.example.com", "https://host:abc", "http://127.0.0.1:abc/"):
+            with self.subTest(server=value):
+                env = dict(os.environ)
+                env["NTFY_TOPIC"] = "test-topic"
+                env["NTFY_SERVER"] = value
+                result = subprocess.run(
+                    [sys.executable, "-B", NOTIFY],
+                    input=json.dumps({"hook_event_name": "Stop", "cwd": self.repo}).encode("utf-8"),
+                    capture_output=True,
+                    env=env,
+                    timeout=TIMEOUT,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn(b"Traceback", result.stderr)
+                self.assertEqual(result.stderr, b"")
+
 
 # ---------------------------------------------------------------------------
 # notify.build_notification（どのイベントで通知するか）
@@ -1171,6 +1275,20 @@ class TestCheckSyncFetchSuccess(TempDirMixin, unittest.TestCase):
         self.git(self.repo, "checkout", "-q", "-b", "nouser")
         msg = self.run_hook()
         self.assertIn("nouser は upstream 未設定", msg)
+        self.assertNotIn("削除済み", msg)
+
+    def test_upstream_deleted_on_origin(self):
+        """Issue #103: upstream が origin で削除・prune された（PR マージ後の --delete-branch 等）ブランチ.
+
+        「分岐 (先行  / 遅れ ) — rebase/merge が必要」と誤表示せず，削除済みである旨を出す．
+        """
+        self.git(self.origin, "branch", "-D", self.BRANCH)  # origin 側でブランチを削除
+        self.git(self.repo, "fetch", "-q", "--prune", "origin")  # 追跡ブランチも消える
+        msg = self.run_hook()
+        self.assertIn(self.BRANCH + " の upstream は origin で削除済み", msg)
+        self.assertNotIn("分岐", msg)
+        self.assertNotIn("rebase/merge", msg)
+        self.assertNotIn("upstream 未設定", msg)
 
     # --- 打ち切りコマンドの選択 ---
     def test_uses_working_timeout(self):
@@ -2124,12 +2242,18 @@ class _WindowsRootRelativeCases:
 
     def test_resolve_root_relative_not_joined_with_cwd(self):
         with self.simulate():
-            for token, dialect in (("/tmp/some-dir", "bash"), ("/tmp/some-dir", "powershell"),
-                                   ("\\tmp\\some-dir", "powershell"), ("\\tmp\\some-dir", "bash")):
-                with self.subTest(token=token, dialect=dialect):
-                    resolved = self.rra.resolve_path(token, self.repo, dialect)
+            for token in ("/tmp/some-dir", "\\tmp\\some-dir"):
+                with self.subTest(token=token, dialect="bash"):
+                    resolved = self.rra.resolve_path(token, self.repo, "bash")
                     self.assertEqual(resolved, "\\tmp\\some-dir")
                     self.assertTrue(self.rra.is_temp_path(resolved), resolved)
+            # PowerShell・cmd の /tmp・\tmp はカレントドライブ直下（Issue #102）．cwd とは結合せず，ドライブだけを付ける
+            drive = os.path.splitdrive(self.repo)[0]
+            for token in ("/tmp/some-dir", "\\tmp\\some-dir"):
+                with self.subTest(token=token, dialect="powershell"):
+                    resolved = self.rra.resolve_path(token, self.repo, "powershell")
+                    self.assertEqual(os.path.normcase(resolved), os.path.normcase(drive + "\\tmp\\some-dir"))
+                    self.assertFalse(self.rra.is_temp_path(resolved), resolved)
             # cwd が無くても（cwd 不明でも）絶対パスとして解決できる
             self.assertEqual(self.rra.resolve_path("/tmp/some-dir", None, "bash"), "\\tmp\\some-dir")
 
@@ -2140,14 +2264,15 @@ class _WindowsRootRelativeCases:
             self.assertEqual(os.path.normcase(self.rra.resolve_path("..\\file.txt", self.sub, "powershell")),
                              os.path.normcase(os.path.join(self.repo, "file.txt")))
 
-    def test_rm_rf_tmp_allowed(self):
+    def test_rm_rf_tmp_allowed_in_bash_denied_in_powershell(self):
+        """Bash の /tmp は一時ディレクトリとして許可し，PowerShell の /tmp・\\tmp はカレントドライブ直下として拒否する（Issue #102）."""
         with self.simulate():
             for cmd in ("rm -rf /tmp/some-dir", "rm -rf /tmp/some-dir/sub", "echo x > /tmp/some-file"):
                 with self.subTest(cmd):
                     self.assertAllowed(self.bash(cmd), cmd)
             for cmd in ("Remove-Item /tmp/some-dir -Recurse -Force", "Remove-Item \\tmp\\some-dir -Recurse"):
                 with self.subTest(cmd):
-                    self.assertAllowed(self.ps(cmd), cmd)
+                    self.assertDenied(self.ps(cmd), cmd)
 
     def test_tmp_escape_still_denied(self):
         """/tmp/.. による脱出は温存しない（絶対パス扱いにしても一時ディレクトリ判定を緩めない）."""
@@ -5499,6 +5624,1122 @@ class TestAllowWriteViaMain(AllowWriteSandboxMixin, HookIOMixin, unittest.TestCa
         self.assertEqual(result.stdout.strip(), b"")
         data["tool_input"]["file_path"] = self.existing
         self.assertHookDenies(self.feed_wrapper(self.raw(data)))
+
+
+class TestRestrictHeredocDelimiter(RestrictSandboxMixin, unittest.TestCase):
+    """Issue #99: ヒアドキュメントの区切り語を Bash と同じ規則で読むこと.
+
+    区切り語のクォート・バックスラッシュを取り除いて読まないと，ヒアドキュメントより後ろの
+    コマンドが本文として扱われ解析されない（リポジトリ外の削除の見逃し）．
+    """
+
+    DELIMITERS = ("\\EOF", "E\\OF", 'E"OF"', "'E'OF", "'EOF'", '"EOF"', "EOF")
+
+    def test_delete_after_heredoc_denied(self):
+        """区切り語の書き方を問わず，本文の後ろのリポジトリ外の削除を拒否する."""
+        d = _fwd(os.path.join(self.out, "other"))
+        for delim in self.DELIMITERS:
+            for op in ("<<", "<<-"):
+                cmd = f"cat {op}{delim}\nhello\nEOF\nrm -rf \"{d}\""
+                with self.subTest(cmd):
+                    self.assertDenied(self.bash(cmd), cmd)
+
+    def test_delete_after_heredoc_with_space_before_delimiter_denied(self):
+        d = _fwd(os.path.join(self.out, "other"))
+        for delim in ("\\EOF", "E\\OF", 'E"OF"', "'E'OF"):
+            cmd = f"cat << {delim} > notes.txt\nhello\nEOF\nrm -rf \"{d}\""
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_body_ends_at_unquoted_delimiter_line(self):
+        """`<<E\\OF` の区切り語は EOF．本文は最初の行 EOF で終わり，続く rm はコマンドとして解析される."""
+        d = _fwd(os.path.join(self.out, "other"))
+        cmd = f"cat <<E\\OF\nEOF\nrm -rf \"{d}\"\nE\\OF"
+        self.assertDenied(self.bash(cmd), cmd)
+
+    def test_delete_on_same_line_as_heredoc_denied(self):
+        d = _fwd(os.path.join(self.out, "other"))
+        for delim in ("EOF", "\\EOF", "'EOF'", 'E"OF"'):
+            for sep in (";", " ;", " && ", " | "):
+                cmd = f"cat <<{delim}{sep}rm -rf \"{d}\"\nhello\nEOF"
+                with self.subTest(cmd):
+                    self.assertDenied(self.bash(cmd), cmd)
+
+    def test_heredoc_body_passed_to_shell_denied(self):
+        """bash に標準入力で渡した本文も，区切り語を正しく読んでコードとして解析する."""
+        d = _fwd(os.path.join(self.out, "other"))
+        for delim in self.DELIMITERS:
+            cmd = f"bash <<{delim}\nrm -rf \"{d}\"\nEOF"
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_heredoc_body_passed_to_python_denied(self):
+        d = _fwd(os.path.join(self.out, "other"))
+        for delim in ("\\EOF", "'E'OF", 'E"OF"'):
+            cmd = f"python - <<{delim}\nimport shutil\nshutil.rmtree('{d}')\nEOF"
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_commit_message_heredoc_allowed(self):
+        """git commit の本文（危険な文字列を含んでも）は解析しない（誤 DENY を増やさない）."""
+        bodies = ("[fix] 区切り語を直す\n\n詳細", "[fix] rm -rf / を防ぐ\n\nrm -rf /\nrm -rf ~")
+        for body in bodies:
+            for delim in ("'EOF'", '"EOF"', "\\EOF", "E\\OF", "'E'OF"):
+                cmd = f"git commit -m \"$(cat <<{delim}\n{body}\nEOF\n)\""
+                with self.subTest(cmd):
+                    self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_plain_text_heredoc_allowed(self):
+        cases = [
+            "cat <<EOF > notes.txt\nrm -rf /\nEOF",
+            "cat <<-EOF > notes.txt\n\trm -rf /\n\tEOF",
+            "cat <<-'EOF' > notes.txt\n\trm -rf /\n\tEOF",
+            "cat <<\"EOF\" > notes.txt\nrm -rf /\nEOF\necho done",
+            "cat <<'EOF' > notes.txt\nrm -rf /\nEOF\nrm -rf build",
+            "cat <<\\EOF > notes.txt\nrm -rf /\nEOF\nrm -rf build",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_heredoc_to_shell_inside_repo_allowed(self):
+        for delim in ("'EOF'", '"EOF"', "\\EOF", "E\\OF"):
+            cmd = f"bash <<{delim}\nrm -rf build\nls sub\nEOF"
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_quoted_flag_recorded(self):
+        """区切り語にクォート・バックスラッシュがあったかが heredoc トークンに記録されること."""
+        cases = {
+            "EOF": False, "\\EOF": True, "E\\OF": True, 'E"OF"': True, "'E'OF": True,
+            "'EOF'": True, '"EOF"': True,
+        }
+        for delim, quoted in cases.items():
+            cmd = f"cat <<{delim}\nbody\nEOF\necho x"
+            with self.subTest(delim):
+                tokens = self.rra.tokenize_bash(cmd)
+                heredocs = [t for t in tokens if t[0] == "heredoc"]
+                self.assertEqual(len(heredocs), 1, tokens)
+                self.assertEqual(heredocs[0][2], quoted)
+                self.assertIn("body", heredocs[0][1])
+                self.assertNotIn("echo", heredocs[0][1])
+                words = [t[1] for t in tokens if t[0] == "word"]
+                self.assertIn("EOF", words)
+                self.assertIn("echo", words)
+
+    def test_via_main_bash_tool(self):
+        env = dict(os.environ, CLAUDE_PROJECT_DIR=self.repo)
+        d = _fwd(os.path.join(self.out, "other"))
+        deny = self.run_main({"tool_name": "Bash", "cwd": self.repo,
+                              "tool_input": {"command": f"cat <<\\EOF\nhi\nEOF\nrm -rf \"{d}\""}}, env)
+        self.assertEqual(self.decision(deny), "deny")
+        allow = self.run_main({"tool_name": "Bash", "cwd": self.repo,
+                               "tool_input": {"command": "git commit -F - <<'EOF'\n[fix] x\n\nrm -rf /\nEOF"}}, env)
+        self.assertEqual(allow.returncode, 0, allow.stderr)
+        self.assertIsNone(self.decision(allow))
+
+
+class TestRestrictCombinedInlineFlags(RestrictSandboxMixin, unittest.TestCase):
+    """Issue #99: 短いオプションの結合・値の直結で渡したインラインコードも解析すること."""
+
+    def deny_cases(self) -> list:
+        d = _fwd(os.path.join(self.out, "other"))
+        ex = _fwd(self.existing)
+        return [
+            f"bash -lc 'rm -rf \"{d}\"'",
+            f"sh -ec 'rm -rf \"{d}\"'",
+            f"bash -cl 'rm -rf \"{d}\"'",
+            f"bash -xec 'rm -rf \"{d}\"'",
+            f"zsh -fc 'rm -rf \"{d}\"'",
+            f"bash -c -e 'rm -rf \"{d}\"'",
+            f"bash -e -c 'rm -rf \"{d}\"'",
+            f"bash -l -c 'rm -rf \"{d}\"'",
+            f"python -Ic \"import shutil; shutil.rmtree('{d}')\"",
+            f"python3 -Bc \"import os; os.remove('{ex}')\"",
+            f"python -c\"import shutil; shutil.rmtree('{d}')\"",
+            f"python -c'import shutil; shutil.rmtree(\"{d}\")'",
+            f"python3.12 -Ic \"import shutil; shutil.rmtree('{d}')\"",
+            f"node -pe \"require('fs').rmSync('{d}', {{recursive: true}})\"",
+            f"node -ep \"require('fs').rmSync('{d}', {{recursive: true}})\"",
+            f"perl -we 'use File::Path; rmtree(\"{d}\")'",
+            f"perl -e'unlink(\"{ex}\")'",
+            f"perl -wE 'unlink(\"{ex}\")'",
+            f"ruby -we 'require \"fileutils\"; FileUtils.rm_rf(\"{d}\")'",
+            f"php -r 'unlink(\"{ex}\");'",
+            f"php -nr 'unlink(\"{ex}\");'",
+        ]
+
+    def test_bash_combined_flags_delete_denied(self):
+        for cmd in self.deny_cases():
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_powershell_combined_flags_delete_denied(self):
+        d = _fwd(os.path.join(self.out, "other"))
+        cases = [
+            f"bash -lc 'rm -rf \"{d}\"'",
+            f"python -Ic \"import shutil; shutil.rmtree('{d}')\"",
+            f"node -pe \"require('fs').rmSync('{d}', {{recursive: true}})\"",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertDenied(self.ps(cmd), cmd)
+
+    def test_nested_combined_flags_denied(self):
+        d = _fwd(os.path.join(self.out, "other"))
+        cmd = f"bash -lc \"python -Ic \\\"import shutil; shutil.rmtree('{d}')\\\"\""
+        self.assertDenied(self.bash(cmd), cmd)
+
+    def test_existing_forms_still_work(self):
+        d = _fwd(os.path.join(self.out, "other"))
+        for cmd in (f"bash -c 'rm -rf \"{d}\"'", f"python -c \"import shutil; shutil.rmtree('{d}')\"",
+                    f"node -e \"require('fs').rmSync('{d}', {{recursive: true}})\"",
+                    f"node --eval \"require('fs').rmSync('{d}', {{recursive: true}})\"",
+                    f"perl -e 'unlink(\"{d}\")'"):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_legitimate_forms_allowed(self):
+        ex = _fwd(self.existing)
+        cases = [
+            "bash -c 'rm -rf build'",
+            "bash -lc 'rm -rf build && ls sub'",
+            "sh -ec 'echo hi'",
+            "bash -c -e 'rm -rf build'",
+            "bash -cl 'npm test'",
+            "bash script.sh",
+            "bash -x script.sh",
+            "python -c \"print(1)\"",
+            f"python -c \"print(open('{ex}').read())\"",
+            "python -Ic \"import shutil; shutil.rmtree('build')\"",
+            "python -c\"print(1)\"",
+            "python -m pytest -q",
+            "python -mpytest -q",
+            "python -W ignore -c \"print(1)\"",
+            "python -Werror -c \"print(1)\"",
+            "python -B -m unittest discover -s tests",
+            "perl -i.bak -pe 's/a/b/' file.txt",
+            "perl -pi -e 's/a/b/' file.txt",
+            "perl -ne 'print if /x/' file.txt",
+            "perl -we 'print 1'",
+            "node -e \"console.log(1)\"",
+            "node --eval \"console.log(1)\"",
+            "node -pe \"1+1\"",
+            "node -r dotenv/config app.js",
+            "ruby -e 'puts 1'",
+            "php -r 'echo 1;'",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_legitimate_forms_allowed_from_powershell(self):
+        for cmd in ("bash -lc 'rm -rf build'", "python -Ic \"print(1)\"", "node -pe \"1+1\"",
+                    "python -m pytest -q"):
+            with self.subTest(cmd):
+                self.assertAllowed(self.ps(cmd), cmd)
+
+    def test_via_main_bash_and_powershell_tools(self):
+        env = dict(os.environ, CLAUDE_PROJECT_DIR=self.repo)
+        d = _fwd(os.path.join(self.out, "other"))
+        for tool in ("Bash", "PowerShell"):
+            with self.subTest(tool):
+                deny = self.run_main({"tool_name": tool, "cwd": self.repo,
+                                      "tool_input": {"command": f"bash -lc 'rm -rf \"{d}\"'"}}, env)
+                self.assertEqual(self.decision(deny), "deny")
+                allow = self.run_main({"tool_name": tool, "cwd": self.repo,
+                                       "tool_input": {"command": "bash -lc 'rm -rf build'"}}, env)
+                self.assertEqual(allow.returncode, 0, allow.stderr)
+                self.assertIsNone(self.decision(allow))
+
+
+class TestRestrictCommandSubstitution(RestrictSandboxMixin, unittest.TestCase):
+    """Issue #100: ダブルクォート内・クォート無し区切りのヒアドキュメント本文・PowerShell の展開可能文字列の
+    コマンド置換も解析すること．誤 DENY を増やさないこと（日常の commit／PR 本文は ALLOW のまま）が第一.
+    """
+
+    HEREDOC_DELIMITERS = ("'EOF'", '"EOF"', "\\EOF")
+
+    def target(self) -> str:
+        return _fwd(os.path.join(self.out, "other"))
+
+    def message_body(self) -> str:
+        """commit／PR 本文に現れうる，釣り合わない括弧・クォート・バッククォート・危険な文字列を含む本文."""
+        d = self.target()
+        return ('[fix] "quoted" と ) と ( と `code` と rm -rf / と it\'s を含む\n'
+                "\n"
+                f"- `rm -rf {d}` のような Markdown のコードを説明する\n"
+                f"- \"x\" > {_fwd(self.existing)} と $(echo) と \\ と `` ` ``\n"
+                "- case a) ;; esac (unbalanced\n"
+                "- 末尾の ) だけの行\n"
+                ")\n")
+
+    # --- 1. 必ず ALLOW であるべき日常コマンド ---
+
+    def test_git_commit_heredoc_message_allowed(self):
+        body = self.message_body()
+        for delim in self.HEREDOC_DELIMITERS:
+            cmd = f"git commit -m \"$(cat <<{delim}\n{body}EOF\n)\""
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_git_commit_heredoc_strip_tabs_allowed(self):
+        body = "".join("\t" + line + "\n" for line in self.message_body().splitlines())
+        cmd = f"git commit -m \"$(cat <<-'EOF'\n{body}\tEOF\n)\""
+        self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_gh_pr_create_heredoc_body_allowed(self):
+        body = self.message_body()
+        for delim in self.HEREDOC_DELIMITERS:
+            cmd = (f"gh pr create --title \"[fix] コマンド置換を解析する (#100)\" --body \"$(cat <<{delim}\n"
+                   f"## 概要\n\n{body}\n## テスト\n\n- [ ] `python -B -m unittest`\n\n"
+                   f"\U0001F916 Generated with [Claude Code](https://claude.com/claude-code)\nEOF\n)\"")
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_commit_heredoc_followed_by_other_commands_allowed(self):
+        body = self.message_body()
+        for tail in (" && git push", " && git status --short", "; echo done"):
+            cmd = f"git add -A && git commit -m \"$(cat <<'EOF'\n{body}EOF\n)\"{tail}"
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_harmless_substitutions_in_double_quotes_allowed(self):
+        cases = [
+            'echo "$(git rev-parse HEAD)" > out.txt',
+            'echo "`date`"',
+            'x="$((1<<2))"; echo "$x"',
+            "echo $((1<<2))",
+            'echo "$(( (1 + 2) * 3 ))"',
+            'echo "$(echo "nested ) \\" quote")"',
+            'git commit -m "fix: `foo` を直す"',
+            'echo "$(ls sub)"',
+            'echo "$(rm -rf build)"',
+            "cat <<EOF\n$(date) `whoami` don't ) (\nEOF",
+            "cat <<EOF > notes.txt\nrm -rf /\n$((1<<2))\nEOF",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_non_expanding_contexts_allowed(self):
+        """シングルクォート・クォート付き区切りの本文・エスケープした $( は展開されないので解析しない."""
+        d = self.target()
+        cases = [
+            f"echo '$(rm -rf {d})'",
+            f"echo '`rm -rf {d}`'",
+            f"echo \"\\$(rm -rf {d})\"",
+            f"echo \"\\`rm -rf {d}\\`\"",
+            f"cat <<EOF\n\\$(rm -rf {d})\n\\`rm -rf {d}\\`\nEOF",
+        ]
+        for delim in ("'EOF'", '"EOF"', "\\EOF", "E\\OF", "'E'OF"):
+            for op in ("<<", "<<-"):
+                cases.append(f"cat {op}{delim}\n$(rm -rf {d})\n`rm -rf {d}`\nEOF")
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_unextractable_substitution_falls_back_without_deny(self):
+        """切り出せない置換があっても一律には拒否しない."""
+        cases = [
+            'echo "unclosed $(" ; echo ok',
+            'echo "unclosed `" ; echo ok',
+            'echo "$(case a in a) echo x;; esac)"',
+            'echo "a $(" "b" "$(ls)"',
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_powershell_allowed(self):
+        d = self.target()
+        cases = [
+            'git commit -m "$(Get-Date)"',
+            "$m = @\"\n$(Get-Date) ) don't\n\"@\ngit commit -m $m",
+            f"$m = @'\n$(Remove-Item -Recurse {d})\n'@\ngit commit -m $m",
+            f"Write-Output 'x $(Remove-Item -Recurse {d})'",
+            f"Write-Output \"`$(Remove-Item -Recurse {d})\"",
+            'Write-Output "a ""quoted"" $(Get-Location) b"',
+            'Write-Output "$(Remove-Item -Recurse build)"',
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertAllowed(self.ps(cmd), cmd)
+
+    # --- 3. リポジトリ外の削除・上書きを DENY ---
+
+    def test_double_quoted_substitution_denied(self):
+        d = self.target()
+        ex = _fwd(self.existing)
+        cases = [
+            f'echo "$(rm -rf {d})"',
+            f'echo "`rm -rf {d}`"',
+            f'x="$(rm -rf {d})"',
+            f'echo "a $(rm -rf {d}) b"',
+            f'echo "a `rm -rf {d}` b"',
+            f'echo "prefix"$(echo ok)"$(rm -rf {d})"',
+            f'echo "$(echo "x"; rm -rf "{d}")"',
+            f'echo "$(echo x > "{ex}")"',
+            f'git commit -m "fix: `rm -rf {d}` を直す"',
+            f'echo "$((1 + $(rm -rf {d})))"',
+            f'echo "$(( `rm -rf {d}` + 1 ))"',
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_double_quoted_substitution_with_home_denied(self):
+        with self.fake_home():
+            cmd = 'echo "a $(rm -rf ~/source/other) b"'
+            self.assertDenied(self.bash(cmd), cmd)
+
+    def test_unquoted_heredoc_body_substitution_denied(self):
+        d = self.target()
+        cases = [
+            f"cat <<EOF\n$(rm -rf {d})\nEOF",
+            f"cat <<EOF\n`rm -rf {d}`\nEOF",
+            f"cat <<-EOF\n\t$(rm -rf {d})\n\tEOF",
+            f"cat <<EOF > notes.txt\ntext $(rm -rf {d}) text\nEOF",
+            f"cat <<EOF\n${{x:=$(rm -rf {d})}}\nEOF",
+            f"cat <<EOF\n$((1 + $(rm -rf {d})))\nEOF",
+            f"git commit -m \"$(cat <<EOF\nmsg $(rm -rf {d})\nEOF\n)\"",
+            f"git commit -m \"$(cat <<EOF\nmsg `rm -rf {d}`\nEOF\n)\"",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_substitution_after_quoted_heredoc_denied(self):
+        """クォート付き区切りの本文が終わった後の置換は解析する."""
+        d = self.target()
+        for delim in self.HEREDOC_DELIMITERS:
+            cmd = f"git commit -m \"$(cat <<{delim}\nmsg\nEOF\n)\n$(rm -rf {d})\""
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+            cmd = f"git commit -m \"$(cat <<{delim}\nmsg\nEOF\n; rm -rf {d})\""
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_partially_extracted_substitution_denied(self):
+        """切り出せない置換より前に取り出せた置換は解析する（後続のクォート外のコマンドも解析する）."""
+        d = self.target()
+        cases = [
+            f'echo "$(rm -rf {d}) $("',
+            f'echo "unclosed $(" ; rm -rf "{d}"',
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_nested_substitution_denied(self):
+        d = self.target()
+        cases = [
+            f'echo "$(echo "$(rm -rf {d})")"',
+            f'echo "$(echo "$(echo "$(rm -rf {d})")")"',
+            f'echo "$(echo "`rm -rf {d}`")"',
+            f'echo "`echo \\"$(rm -rf {d})\\"`"',
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_nesting_beyond_limit_not_analyzed(self):
+        """限界: コマンド置換の入れ子は 3 段まで．それより内側は解析しない（docstring・GUIDE の記載どおり）."""
+        d = self.target()
+        cmd = f'echo "$(echo "$(echo "$(echo "$(rm -rf {d})")")")"'
+        self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_deep_nesting_does_not_raise(self):
+        """入れ子が切り出しの上限を超えても例外にならない（拒否もしない）."""
+        cmd = "echo " + '"$(echo ' * 200 + "x" + ')"' * 200
+        self.assertAllowed(self.bash(cmd), cmd[:40])
+        cmd = "echo " + '"$(echo ' * 200
+        self.assertAllowed(self.bash(cmd), cmd[:40])
+
+    def test_substitution_uses_outer_cwd(self):
+        """置換の中は置換の外の cwd で解決し，置換の中の cd は外に影響しない."""
+        out = _fwd(self.out)
+        self.assertDenied(self.bash(f'cd "{out}" && echo "$(rm -rf other)"'))
+        self.assertAllowed(self.bash(f'echo "$(cd "{out}")" && rm -rf other'))
+        self.assertAllowed(self.bash(f'echo "$(cd "{out}" && pwd)"; rm -rf build'))
+        self.assertDenied(self.bash(f'echo "$(cd "{out}" && rm -rf other)"'))
+        self.assertDenied(self.bash('echo "$(cd .. && rm -rf outside/other)"', cwd=self.repo))
+
+    def test_powershell_substitution_denied(self):
+        d = self.target()
+        ex = _fwd(self.existing)
+        cases = [
+            f'Write-Output "$(Remove-Item -Recurse {d})"',
+            f'$x = "$(Remove-Item -Recurse {d})"',
+            f'Write-Output "a $(Write-Output "q"; Remove-Item -Recurse {d}) b"',
+            f"$m = @\"\n$(Remove-Item -Recurse {d})\n\"@",
+            f"$m = @\"\ntext\n$(Remove-Item -Recurse {d})\n\"@\ngit commit -m $m",
+            f'Write-Output "$(Set-Content -Path {ex} -Value x)"',
+            f'git commit -m "$(Write-Output "$(Remove-Item -Recurse {d})")"',
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertDenied(self.ps(cmd), cmd)
+
+    def test_via_main(self):
+        env = dict(os.environ, CLAUDE_PROJECT_DIR=self.repo)
+        d = self.target()
+        body = self.message_body()
+        cases = [
+            ("Bash", f'echo "$(rm -rf {d})"', "deny"),
+            ("Monitor", f'echo "$(rm -rf {d})"', "deny"),
+            ("Bash", f"cat <<EOF\n`rm -rf {d}`\nEOF", "deny"),
+            ("PowerShell", f'Write-Output "$(Remove-Item -Recurse {d})"', "deny"),
+            ("Bash", f"git commit -m \"$(cat <<'EOF'\n{body}EOF\n)\"", None),
+            ("Monitor", f"git commit -m \"$(cat <<'EOF'\n{body}EOF\n)\"", None),
+            ("PowerShell", f"$m = @'\n$(Remove-Item -Recurse {d})\n'@", None),
+        ]
+        for tool, cmd, expected in cases:
+            with self.subTest(tool=tool, cmd=cmd):
+                result = self.run_main({"tool_name": tool, "cwd": self.repo, "tool_input": {"command": cmd}}, env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.decision(result), expected)
+
+
+class TestRestrictBundledTargetDir(RestrictSandboxMixin, unittest.TestCase):
+    """Issue #101: cp・mv・ln・install の短いオプションの束の中の -t を書き込み先として読むこと."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        with open(os.path.join(self.repo, "fresh.txt"), "w", encoding="utf-8") as fh:
+            fh.write("x")  # リポジトリ外の dir/ に同名のファイルが無いコピー元
+
+    def test_bundled_t_overwriting_outside_existing_denied(self):
+        """dir/file.txt が既存なので，束ねた -t で dir に file.txt を書き込むと上書きになる."""
+        d = _fwd(os.path.join(self.out, "dir"))
+        cases = [
+            f'cp -rt "{d}" file.txt', f'cp -rt"{d}" file.txt', f'mv -vt "{d}" file.txt', f'mv -ft "{d}" file.txt',
+            f'ln -sft "{d}" file.txt', f'install -Dt "{d}" file.txt', f'cp -a -vt "{d}" file.txt',
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_bundled_t_moving_outside_source_denied(self):
+        """mv -vt DIR SRC の SRC がリポジトリ外なら移動元（削除）として拒否する."""
+        src = _fwd(os.path.join(self.out, "other"))
+        for cmd in (f'mv -vt sub "{src}"', f'mv -ft sub "{src}"', f'mv -fvt sub "{_fwd(self.existing)}"'):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_bundled_t_creating_outside_allowed(self):
+        """書き込み先に同名のファイルが無ければ新規作成なので許可する（束の -t の値を書き込み先ディレクトリとして読む）."""
+        d = _fwd(os.path.join(self.out, "dir"))
+        for cmd in (f'cp -rt "{d}" fresh.txt', f'install -Dt "{d}" fresh.txt', f'ln -st "{d}" fresh.txt'):
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_bundled_t_inside_repo_allowed(self):
+        for cmd in ("cp -rt build src", "cp -rt sub file.txt", "mv -vt sub fresh.txt", "ln -sft sub file.txt",
+                    "install -Dt build/bin file.txt", "cp -r src dst"):
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+
+class TestRestrictNoClobberOrder(RestrictSandboxMixin, unittest.TestCase):
+    """Issue #101: cp・mv の -n は，後ろに -f・--force・-i・--interactive が無いときだけ上書きしないとみなす."""
+
+    def test_no_clobber_overridden_later_denied(self):
+        ex = _fwd(self.existing)
+        for opts in ("-nf", "-n -f", "-n --force", "-n -i", "-n --interactive", "--no-clobber -f", "-vnf"):
+            for cmd_name in ("mv", "cp"):
+                cmd = f'{cmd_name} {opts} file.txt "{ex}"'
+                with self.subTest(cmd):
+                    self.assertDenied(self.bash(cmd), cmd)
+
+    def test_no_clobber_effective_allowed(self):
+        ex = _fwd(self.existing)
+        for opts in ("-n", "-fn", "-f -n", "-i -n", "--force --no-clobber", "-vn"):
+            for cmd_name in ("mv", "cp"):
+                cmd = f'{cmd_name} {opts} file.txt "{ex}"'
+                with self.subTest(cmd):
+                    self.assertAllowed(self.bash(cmd), cmd)
+        self.assertAllowed(self.bash("mv -n a b"))
+
+
+class TestRestrictPrefixOptionValues(RestrictSandboxMixin, unittest.TestCase):
+    """Issue #101: 前置コマンドの値を取るオプションの値を本体のコマンドと見なさないこと."""
+
+    PREFIXES = [
+        "timeout -k 5 10", "timeout --kill-after 5 10", "timeout -s KILL 10", "nice -n 10", "nice -n10",
+        "env -u FOO", "env --unset FOO", "exec -a x", "sudo -u root", "sudo -Eu root", "sudo -E -u root",
+        "sudo --user root", "doas -u root", "ionice -c 3", "ionice -c 2 -n 7", "stdbuf -o L", "stdbuf -o L -e 0",
+        "time -f %e", "nice -n 10 timeout -k 5 10",
+    ]
+
+    def test_prefixed_outside_delete_denied(self):
+        d = _fwd(os.path.join(self.out, "other"))
+        for prefix in self.PREFIXES:
+            cmd = f'{prefix} rm -rf "{d}"'
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_prefixed_outside_overwrite_denied(self):
+        ex = _fwd(self.existing)
+        for prefix in ("timeout -k 5 10", "sudo -u root", "nice -n 10"):
+            cmd = f'{prefix} cp file.txt "{ex}"'
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_env_split_string_denied(self):
+        d = _fwd(os.path.join(self.out, "other"))
+        for cmd in (f"env -S 'rm -rf {d}'", f"env -S'rm -rf {d}'", f"env --split-string='rm -rf {d}'",
+                    f"env -u FOO -S 'rm -rf {d}'"):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_prefixed_inside_repo_delete_allowed(self):
+        for prefix in self.PREFIXES:
+            cmd = f"{prefix} rm -rf build"
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+        self.assertAllowed(self.bash("env -S 'rm -rf build'"))
+
+    def test_ordinary_prefixed_commands_allowed(self):
+        cases = [
+            "nice -n 10 make", "timeout -k 5 10 npm test", "sudo -E -u root apt-get install -y foo", "time -p make",
+            "env -u FOO npm test", "exec -a x python app.py", "ionice -c 3 make", "stdbuf -o L tail -f log.txt",
+            "ls | xargs -I {} rm -rf {}", "find . -name '*.pyc' | xargs -n 50 rm -f", "ls | xargs -I{} cp {} build/",
+            "rsync -avze ssh src host:dst", "rsync -avz -e ssh src host:dst",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+
+class TestRestrictCdTrackingBySeparator(RestrictSandboxMixin, unittest.TestCase):
+    """Issue #101: Bash の cd / pushd / popd を区切り記号に合わせて追跡すること.
+
+    sandbox の repo/ と outside/ は同じ親の下にあるので，repo から見た ../outside/other はリポジトリ外，
+    repo/sub から見た ../outside/other は repo/outside/other（リポジトリ内）になる．
+    """
+
+    def test_failed_cd_keeps_previous_location_denied(self):
+        out = _fwd(self.out)
+        cases = [
+            f'cd "{out}"; cd __no_such_dir__; rm -rf *',
+            f'cd "{out}"; cd __no_such_dir__ || true; rm -rf *',
+            f'cd "{out}"\ncd __no_such_dir__\nrm -rf *',
+            "cd __no_such_dir__; rm -rf ../foo",
+            "cd __no_such_dir__ || true; rm -rf ../outside/other",
+            "cd __no_such_dir__; cd __also_missing__; rm -rf ../outside/other",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_cd_or_exit_judged_at_destination_only(self):
+        """`cd X || exit [N]`・`|| return [N]` の後は && と同じく移動後の場所だけで判定する.
+
+        cd が失敗すると後続を実行しないので，移動先が無くても移動前の場所（repo．../dist はリポジトリ外）では判定しない．
+        """
+        cases = [
+            "cd __no_such_dir__ || exit 1; rm -rf ../dist",
+            "cd __no_such_dir__ || exit; rm -rf ../dist",
+            "cd __no_such_dir__ || return 2; rm -rf ../dist",
+            "cd __no_such_dir__ || return; rm -rf ../dist",
+            "cd __no_such_dir__ || exit 1\nrm -rf ../dist",
+            "cd __no_such_dir__ || return\nrm -rf ../dist",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_cd_or_non_exit_keeps_previous_location_denied(self):
+        """|| の後が exit / return だけの単純コマンドでなければ，cd の失敗後も後続が動くので移動前の場所でも判定する."""
+        cases = [
+            "cd __no_such_dir__ || true; rm -rf ../dist",
+            "cd __no_such_dir__ || echo exit; rm -rf ../dist",
+            # パイプの中の exit はサブシェルで動き，後続を止めない
+            "cd __no_such_dir__ || exit 1 | cat; rm -rf ../dist",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_background_cd_not_applied_denied(self):
+        out = _fwd(self.out)
+        for cmd in (f'cd "{out}"; cd dir & rm -rf *', "cd sub & rm -rf ../outside/other",
+                    "cd sub && cd .. & rm -rf ../outside/other", "pushd sub & rm -rf ../outside/other"):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_pipeline_cd_not_applied_denied(self):
+        for cmd in ("cd sub | true; rm -rf ../outside/other", "true | cd sub; rm -rf ../outside/other",
+                    "cd sub |& cat; rm -rf ../outside/other"):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_existing_destination_allowed(self):
+        """移動先が既存のディレクトリなら移動先だけで判定する（リポジトリ内で完結する普通の書き方を止めない）."""
+        cases = [
+            "cd sub; rm -rf ../dist", "cd sub && rm -rf ../dist", "cd sub || exit 1; rm -rf ../dist",
+            "cd sub\nrm -rf ../dist", "cd sub; cd ..; rm -rf dist", "pushd sub; rm -rf ../dist; popd",
+            "cd sub & rm -rf build", "cd sub | true; rm -rf build", "cd sub && rm -rf ../outside/other",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_existing_destination_outside_still_denied(self):
+        out = _fwd(self.out)
+        for cmd in (f'cd "{out}"; rm -rf other', f'cd "{out}" || exit 1; rm -rf other',
+                    f'cd "{out}" && rm -rf other'):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_subshell_restores_directory_stack(self):
+        """サブシェルの中の pushd / popd は，サブシェルを抜けるとディレクトリスタックごと元に戻る."""
+        out = _fwd(self.out)
+        # 実際は popd で repo に戻るので ../outside/other はリポジトリ外
+        self.assertDenied(self.bash(f'pushd sub; (pushd "{out}"); popd; rm -rf ../outside/other'))
+        # 実際は popd で repo に戻るので build はリポジトリ内
+        self.assertAllowed(self.bash(f'pushd "{out}"; (pushd sub); popd; rm -rf build'))
+        self.assertAllowed(self.bash(f'(pushd "{out}" && popd); rm -rf build'))
+        self.assertDenied(self.bash(f'(pushd "{out}"; rm -rf other); rm -rf build'))
+
+    def test_via_main(self):
+        env = dict(os.environ, CLAUDE_PROJECT_DIR=self.repo)
+        out = _fwd(self.out)
+        cases = [
+            ("Bash", f'cd "{out}"; cd __no_such_dir__; rm -rf *', "deny"),
+            ("Bash", "cd sub | true; rm -rf ../outside/other", "deny"),
+            ("Monitor", f'timeout -k 5 10 rm -rf "{out}/other"', "deny"),
+            ("Bash", f'cp -rt "{out}/dir" file.txt', "deny"),
+            ("Bash", f'mv -nf file.txt "{out}/existing.txt"', "deny"),
+            ("Bash", "cd sub; rm -rf ../dist", None),
+            ("Bash", "nice -n 10 make", None),
+        ]
+        for tool, cmd, expected in cases:
+            with self.subTest(tool=tool, cmd=cmd):
+                result = self.run_main({"tool_name": tool, "cwd": self.repo, "tool_input": {"command": cmd}}, env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.decision(result), expected)
+
+
+class TestRestrictCdTrackingLimits(RestrictSandboxMixin, unittest.TestCase):
+    """Issue #101: docstring・GUIDE_01 の「限界」に記録した cd 追跡の挙動を固定する."""
+
+    def test_cd_after_and_and_is_assumed_to_run(self):
+        """&& の cd は成功したものとして追跡するので，false && cd x; は x が既存なら見逃す（限界）."""
+        self.assertAllowed(self.bash("false && cd sub; rm -rf ../outside/other"))
+        # x が無ければ ; が続く cd として移動前の場所でも判定する
+        self.assertDenied(self.bash("false && cd __no_such_dir__; rm -rf ../outside/other"))
+
+    def test_unresolvable_destination_not_double_checked(self):
+        """移動先が変数等で解決できない cd は，移動前の場所での判定を併せて行わない（限界）."""
+        self.assertAllowed(self.bash("cd $SOMEWHERE; rm -rf ../outside/other"))
+
+    def test_directory_created_in_same_command_is_double_checked(self):
+        """mkdir x; cd x; ... は x がフック実行時点で無いので移動前の場所でも判定し，拒否されうる（限界）."""
+        self.assertDenied(self.bash("mkdir newdir; cd newdir; rm -rf ../outside/other"))
+        self.assertAllowed(self.bash("mkdir newdir && cd newdir && rm -rf ../outside/other"))
+
+    def test_prefix_chdir_not_tracked(self):
+        """env -C・sudo -D 等の前置コマンドによる作業ディレクトリの変更は追跡しない（限界）."""
+        out = _fwd(self.out)
+        self.assertAllowed(self.bash(f'env -C "{out}" rm -rf other'))
+        self.assertAllowed(self.bash(f'sudo -D "{out}" rm -rf other'))
+
+    def test_many_failed_cds_do_not_break(self):
+        """候補の状態が上限（8 個）を超える書き方でも，移動先が無い cd がすべて失敗した場所（実際の場所）での判定は残る.
+
+        移動先がフック実行時点で存在しない cd は失敗するので，実際の作業ディレクトリは移動前の場所のまま．
+        上限で候補を落とすときも，この場所を落とすと cd を並べるだけで判定を逃れられる．
+        """
+        for count in (3, 4, 12):
+            cmd = "; ".join(f"cd __missing_{i}__" for i in range(count)) + "; rm -rf ../outside/other"
+            with self.subTest(count=count):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_many_failed_cds_keep_all_succeeded_location(self):
+        """候補の状態が上限を超えても，移動先が無い cd がすべて成功した場所での判定は残る.
+
+        最初に outside/ 配下の存在しない場所へ cd し，続けて存在しない相対パスへ cd を並べる．
+        候補は「移動前，移動後」の順に並ぶので，先頭側は repo 起点（最初の cd が失敗した場合）で埋まり，
+        outside 起点の場所のうち残るのは末尾の「すべて成功した場所」だけになる．相対パス other は
+        repo 起点ではリポジトリ内，すべて成功した場所ではリポジトリ外なので，この場所を落とすと見逃す．
+        """
+        out = _fwd(self.out)
+        for count in (1, 2, 3, 5, 12):
+            cds = "; ".join(f"cd __missing_{i}__" for i in range(count))
+            cmd = f'cd "{out}/__missing_root__"; {cds}; rm -rf other'
+            with self.subTest(count=count):
+                self.assertDenied(self.bash(cmd), cmd)
+        # 対照: 削除対象がどの場所から見てもリポジトリ内なら許可する（cd を並べただけでは拒否しない）
+        repo = _fwd(self.repo)
+        cds = "; ".join(f"cd __missing_{i}__" for i in range(12))
+        cmd = f'cd "{out}/__missing_root__"; {cds}; rm -rf "{repo}/build"'
+        self.assertAllowed(self.bash(cmd), cmd)
+
+
+class TestSplitCmdExe(unittest.TestCase):
+    """Issue #102: cmd.exe のコマンドの分割（リダイレクトの切り出し）．文字列だけの処理なので全 OS で実行する."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.rra = _load_restrict()
+
+    def split(self, command: str) -> list:
+        return [(list(words), list(redirects)) for words, redirects in self.rra.split_cmd_exe(command)]
+
+    def test_redirect_without_space(self):
+        self.assertEqual(self.split("echo hi>out.txt"), [(["echo", "hi"], [(">", "out.txt")])])
+        self.assertEqual(self.split("type nul>out.txt"), [(["type", "nul"], [(">", "out.txt")])])
+        self.assertEqual(self.split("echo hi>>log.txt"), [(["echo", "hi"], [(">>", "log.txt")])])
+
+    def test_redirect_with_space(self):
+        self.assertEqual(self.split("echo hi > out.txt"), [(["echo", "hi"], [(">", "out.txt")])])
+        self.assertEqual(self.split("echo hi >> out.txt"), [(["echo", "hi"], [(">>", "out.txt")])])
+
+    def test_numbered_redirect(self):
+        self.assertEqual(self.split("dir 2>err.txt"), [(["dir"], [(">", "err.txt")])])
+        self.assertEqual(self.split("dir 1>out.txt"), [(["dir"], [(">", "out.txt")])])
+        self.assertEqual(self.split("dir 1> out.txt"), [(["dir"], [(">", "out.txt")])])
+        self.assertEqual(self.split("dir 1>>out.txt"), [(["dir"], [(">>", "out.txt")])])
+
+    def test_number_inside_word_is_part_of_word(self):
+        """語の途中の数字（hi2>x の 2）は番号ではなく語の一部."""
+        self.assertEqual(self.split("echo hi2>out.txt"), [(["echo", "hi2"], [(">", "out.txt")])])
+
+    def test_quoted_target(self):
+        self.assertEqual(self.split('echo hi>"out dir\\x.txt"'), [(["echo", "hi"], [(">", "out dir\\x.txt")])])
+        self.assertEqual(self.split('echo hi> "x.txt"'), [(["echo", "hi"], [(">", "x.txt")])])
+
+    def test_handle_duplication_has_no_target(self):
+        self.assertEqual(self.split("dir 2>&1"), [(["dir"], [])])
+        self.assertEqual(self.split("dir >&2"), [(["dir"], [])])
+        self.assertEqual(self.split("dir >out.txt 2>&1"), [(["dir"], [(">", "out.txt")])])
+
+    def test_escaped_and_quoted_gt_are_not_redirects(self):
+        self.assertEqual(self.split("echo a^>b"), [(["echo", "a>b"], [])])
+        self.assertEqual(self.split('echo "a>b"'), [(["echo", "a>b"], [])])
+        self.assertEqual(self.split("echo a^&b"), [(["echo", "a&b"], [])])
+
+    def test_command_separators(self):
+        self.assertEqual(self.split("echo a>>log & del x"), [(["echo", "a"], [(">>", "log")]), (["del", "x"], [])])
+        parts = self.split("a && b || c | d & e")
+        self.assertEqual([words for words, _ in parts], [["a"], ["b"], ["c"], ["d"], ["e"]])
+        self.assertEqual(self.split('echo "a & b"'), [(["echo", "a & b"], [])])
+
+
+@unittest.skipUnless(os.name == "nt", "cmd.exe のリダイレクト（cmd /c）は Windows にしか存在しない")
+class TestRestrictCmdExeRedirect(RestrictSandboxMixin, unittest.TestCase):
+    """Issue #102: cmd /c の空白無し・番号付き・クォート付きのリダイレクトによる既存ファイルの上書きを拒否すること."""
+
+    def test_overwrite_existing_denied(self):
+        ex = self.existing
+        cases = [
+            f'cmd /c "echo hi>{ex}"',
+            f'cmd /c "type nul>{ex}"',
+            f'cmd /c "dir 2>{ex}"',
+            f'cmd /c "dir 1>{ex}"',
+            f'cmd /c "dir 1> {ex}"',
+            f'cmd /c "echo hi>""{ex}"""',
+            f'cmd /c "echo hi > {ex}"',
+            f'cmd /c "echo a & echo hi>{ex}"',
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertDenied(self.ps(cmd), cmd)
+
+    def test_quoted_target_denied(self):
+        ex = self.existing
+        for cmd in (f"cmd /c 'echo hi>\"{ex}\"'", f"cmd /c 'type nul> \"{ex}\"'"):
+            with self.subTest(cmd):
+                self.assertDenied(self.ps(cmd), cmd)
+
+    def test_overwrite_existing_from_bash_denied(self):
+        ex = self.existing
+        for cmd in (f'cmd //c "echo hi>{ex}"', f'cmd //c "type nul 2>{ex}"', f'cmd /c "echo hi>{ex}"'):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_not_overwrite_allowed(self):
+        ex = self.existing
+        cases = [
+            'cmd /c "dir 2>&1"',
+            'cmd /c "echo hi >nul"',
+            'cmd /c "echo hi>nul 2>nul"',
+            'cmd /c "dir >nul 2>&1"',
+            f'cmd /c "echo a^>{ex}"',
+            f"cmd /c 'echo \"a>{ex}\"'",
+            f'cmd /c "echo hi>>{ex}"',
+            f'cmd /c "echo hi 1>>{ex}"',
+            f'cmd /c "echo hi>{self.missing}"',
+            'cmd /c "echo hi > out.txt"',
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertAllowed(self.ps(cmd), cmd)
+
+
+class TestRestrictWindowsPowerShell51(RestrictSandboxMixin, unittest.TestCase):
+    """Issue #102: Windows PowerShell 5.1（powershell）の位置引数・省略形・/Command・-Command - のコードも解析すること.
+
+    コマンド文字列の解析だけで決まる判定なので全 OS で実行する（パスはサンドボックスの外）．
+    """
+
+    def test_positional_command_denied(self):
+        d = _fwd(os.path.join(self.out, "other"))
+        cases = [
+            f'powershell Remove-Item -Recurse "{d}"',
+            f'powershell.exe Remove-Item -Recurse "{d}"',
+            f"powershell \"Remove-Item -Recurse '{d}'\"",
+            f'powershell -NoProfile Remove-Item -Recurse "{d}"',
+            f'powershell -NoProfile -NonInteractive Remove-Item -Recurse "{d}"',
+            f"powershell -Co \"Remove-Item -Recurse '{d}'\"",
+            f"powershell -c \"Remove-Item -Recurse '{d}'\"",
+            f"powershell /Command \"Remove-Item -Recurse '{d}'\"",
+            f'powershell -ep Bypass Remove-Item -Recurse "{d}"',
+            f'powershell -ExecutionPolicy Bypass -WindowStyle Hidden Remove-Item -Recurse "{d}"',
+            f'powershell -ExecutionPolicy:Bypass Remove-Item -Recurse "{d}"',
+            f'powershell -NoProfile Set-Content "{_fwd(self.existing)}" x',
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_positional_command_from_powershell_denied(self):
+        d = _fwd(os.path.join(self.out, "other"))
+        for cmd in (f"powershell -NoProfile Remove-Item -Recurse '{d}'", f"powershell -Co \"Remove-Item -Recurse '{d}'\""):
+            with self.subTest(cmd):
+                self.assertDenied(self.ps(cmd), cmd)
+
+    def test_command_dash_stdin_denied(self):
+        d = _fwd(os.path.join(self.out, "other"))
+        cases = [
+            f"powershell -Command - <<'EOF'\nRemove-Item -Recurse '{d}'\nEOF",
+            f"powershell -NoProfile -Command - <<EOF\nRemove-Item -Recurse '{d}'\nEOF",
+            f"powershell -Command - <<< \"Remove-Item -Recurse '{d}'\"",
+            f"pwsh -Command - <<'EOF'\nRemove-Item -Recurse '{d}'\nEOF",
+            f"pwsh -c - <<< \"Remove-Item -Recurse '{d}'\"",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_file_and_encoded_allowed(self):
+        d = _fwd(os.path.join(self.out, "other"))
+        cases = [
+            "powershell -File x.ps1",
+            f'powershell -NoProfile -File x.ps1 -Path "{d}"',
+            f'powershell -ExecutionPolicy Bypass -File x.ps1 Remove-Item -Recurse "{d}"',
+            "powershell -EncodedCommand AAAA",
+            "powershell -ec AAAA",
+            "pwsh script.ps1",
+            f'pwsh -NoProfile script.ps1 "{d}"',
+            "powershell Get-ChildItem",
+            "powershell -Command Get-Date",
+            f'powershell Get-Content "{_fwd(self.existing)}"',
+            "powershell -NoProfile Remove-Item -Recurse build",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_pwsh_positional_is_file(self):
+        """pwsh（7 系）は最初の位置引数を -File として扱うので，コードとして解析しない（Issue #102 の方針）."""
+        d = _fwd(os.path.join(self.out, "other"))
+        self.assertAllowed(self.bash(f'pwsh -NoProfile Remove-Item -Recurse "{d}"'))
+        self.assertDenied(self.bash(f"pwsh -Command \"Remove-Item -Recurse '{d}'\""))
+        self.assertDenied(self.bash(f"pwsh -Co \"Remove-Item -Recurse '{d}'\""))
+
+
+class TestRestrictPowerShellSwitchFalse(RestrictSandboxMixin, unittest.TestCase):
+    """Issue #102: -Append:$false・-NoClobber:$false は指定が無いものとして上書きと判定すること（全 OS）."""
+
+    def test_switch_false_overwrite_existing_denied(self):
+        ex = _fwd(self.existing)
+        cases = [
+            f"'x' | Out-File -Append:$false '{ex}'",
+            f"'x' | Out-File -FilePath '{ex}' -Append:$false",
+            f"'x' | Out-File -Append:0 '{ex}'",
+            f"'x' | Out-File -Append: $false '{ex}'",
+            f"'x' | Out-File -NoClobber:$false '{ex}'",
+            f"'x' | Out-File -Append:$FALSE '{ex}'",
+            f"'x' | Tee-Object -Append:$false '{ex}'",
+            f"'x' | Tee-Object -FilePath '{ex}' -Append:$false",
+            f"Get-Process | Export-Csv -Append:$false '{ex}'",
+            f"Get-Process | Export-Csv -NoClobber:$false '{ex}'",
+            f"Get-Process | Export-Clixml -NoClobber:$false '{ex}'",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertDenied(self.ps(cmd), cmd)
+
+    def test_switch_on_allowed(self):
+        ex = _fwd(self.existing)
+        cases = [
+            f"'x' | Out-File -Append '{ex}'",
+            f"'x' | Out-File -Append:$true '{ex}'",
+            f"'x' | Out-File -Append: $true '{ex}'",
+            f"'x' | Out-File -NoClobber '{ex}'",
+            f"'x' | Out-File -NoClobber:$true '{ex}'",
+            f"'x' | Tee-Object -Append '{ex}'",
+            f"Get-Process | Export-Csv -Append '{ex}'",
+            f"Get-Process | Export-Clixml -NoClobber '{ex}'",
+            f"'x' | Out-File -Append:$false '{_fwd(self.missing)}'",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertAllowed(self.ps(cmd), cmd)
+
+    def test_ps_switch_on(self):
+        on = self.rra.ps_switch_on
+        self.assertFalse(on({}, "append"))
+        self.assertTrue(on({"append": []}, "append"))
+        self.assertTrue(on({"append": ["$true"]}, "append"))
+        self.assertFalse(on({"append": ["$false"]}, "append"))
+        self.assertFalse(on({"append": ["$False"]}, "append"))
+        self.assertFalse(on({"append": ["0"]}, "append"))
+
+
+@unittest.skipUnless(os.name == "nt", "Git Bash のマウント先（/etc・/usr 等が Git のインストール先を指す）は Windows ホストのみ")
+class TestRestrictGitBashMountsOnWindows(RestrictSandboxMixin, unittest.TestCase):
+    """Issue #102: Windows の Bash でドライブに変換されない / 始まりのパスへの上書きは拒否すること."""
+
+    def test_overwrite_mount_denied(self):
+        for cmd in ("echo x > /etc/bash.bashrc", "cp evil /usr/bin/ls", "echo x > /mingw64/bin/zz_issue102",
+                    "echo x >| /etc/zz_issue102", "tee /etc/zz_issue102 < /dev/null",
+                    "bash -c 'echo x > /etc/bash.bashrc'"):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_not_overwrite_allowed(self):
+        for cmd in ("echo x > /dev/null", "echo x 2>/dev/null", "echo x > /tmp/x", "cp file.txt /tmp/x",
+                    "echo x >> /etc/zz_issue102", "tee -a /etc/zz_issue102 < /dev/null", "mkdir -p /etc/zz_issue102",
+                    "cat /etc/hosts", f'echo x > "{_gitbash(self.missing)}"'):
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_drive_paths_unchanged(self):
+        """/c/... はドライブに変換されるので，従来どおり既存かどうかで判定する."""
+        self.assertDenied(self.bash(f'echo x > "{_gitbash(self.existing)}"'))
+        self.assertAllowed(self.bash(f'echo x > "{_gitbash(self.missing)}"'))
+
+    def test_file_tools_not_affected(self):
+        """Write 等のファイル操作ツールのパスは対象外（新規作成として従来どおり判定する）."""
+        path = "/etc/zz_issue102_new.txt"
+        if os.path.lexists(path):
+            self.skipTest(f"{path} がカレントドライブに存在する")
+        self.assertAllowed(self.tool("Write", {"file_path": path, "content": ""}))
+
+    def test_powershell_root_relative_not_mount(self):
+        """PowerShell の /etc/x はカレントドライブ直下なので，存在しなければ新規作成として許可する."""
+        if os.path.lexists("/etc/zz_issue102_new.txt"):
+            self.skipTest("カレントドライブに /etc/zz_issue102_new.txt が存在する")
+        self.assertAllowed(self.ps("Set-Content /etc/zz_issue102_new.txt x"))
+
+
+class TestGitBashMountPosixHost(unittest.TestCase):
+    """Issue #102: マウント先の扱いは Windows ホストだけ．POSIX ホストでは / 始まりは本物の絶対パス（全 OS）."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.rra = _load_restrict()
+
+    def test_not_mount_on_posix(self):
+        with _simulate_posix_host(self.rra):
+            for path in ("/etc/x", "/usr/bin/ls", "/tmp/x"):
+                with self.subTest(path):
+                    self.assertFalse(self.rra.is_git_bash_mount(path))
+
+    @unittest.skipIf(os.name == "nt", "POSIX の実ファイルシステムで新規作成が許可されることを確かめる")
+    def test_new_file_under_root_allowed_on_posix(self):
+        path = "/zz_issue102_no_such_dir/file"
+        if os.path.lexists(os.path.dirname(path)):
+            self.skipTest("確認用のパスが存在する")
+        reason = self.rra.check_bash_command(f"echo x > {path}", REPO_ROOT, repo_root=REPO_ROOT, deny_read=[])
+        self.assertIsNone(reason, reason)
+
+
+@unittest.skipUnless(os.name == "nt", "PowerShell・cmd.exe の /tmp がカレントドライブ直下を指すのは Windows のみ")
+class TestRestrictPowerShellTmpOnWindows(RestrictSandboxMixin, unittest.TestCase):
+    """Issue #102: Windows の PowerShell・cmd の /tmp・\\tmp は一時ディレクトリとみなさないこと."""
+
+    def test_powershell_and_cmd_tmp_denied(self):
+        for cmd in ("Remove-Item -Recurse /tmp/proj", "Remove-Item -Recurse \\tmp\\proj", "Remove-Item /tmp/proj",
+                    'cmd /c "rd /s /q \\tmp\\proj"', 'cmd /c "rd /s /q /tmp/proj"'):
+            with self.subTest(cmd):
+                self.assertDenied(self.ps(cmd), cmd)
+
+    def test_powershell_tmp_from_bash_denied(self):
+        for cmd in ('powershell -Command "Remove-Item -Recurse /tmp/proj"', "pwsh -c 'Remove-Item -Recurse /tmp/proj'"):
+            with self.subTest(cmd):
+                self.assertDenied(self.bash(cmd), cmd)
+
+    def test_bash_tmp_and_native_temp_still_allowed(self):
+        self.assertAllowed(self.bash("rm -rf /tmp/proj"))
+        self.assertAllowed(self.ps("Remove-Item -Recurse $env:TEMP\\proj"))
+
+
+@unittest.skipIf(os.name == "nt", "Linux・macOS の pwsh では /tmp が本物の一時ディレクトリ")
+class TestRestrictPowerShellTmpOnPosix(RestrictSandboxMixin, unittest.TestCase):
+    """Issue #102: Linux・macOS の pwsh の /tmp は今までどおり一時ディレクトリとして許可すること."""
+
+    def test_pwsh_tmp_allowed(self):
+        for cmd in ("Remove-Item -Recurse /tmp/proj", "Remove-Item /tmp/proj -Recurse -Force"):
+            with self.subTest(cmd):
+                self.assertAllowed(self.ps(cmd), cmd)
+
+
+@unittest.skipUnless(os.name == "nt", "cmd //c・Git Bash のマウント先・ドライブ付きパス等 Windows ホスト固有の入力を含む")
+class TestRestrictIssue102NoFalseDeny(RestrictSandboxMixin, unittest.TestCase):
+    """Issue #102 の修正で誤 DENY が増えていないこと（実装時の確認入力 30 件を固定する）."""
+
+    def test_bash_allowed(self):
+        ex = _fwd(self.existing)
+        cases = [
+            'cmd //c "dir 2>&1"',
+            'cmd //c "echo hi>nul 2>nul"',
+            'cmd //c "echo hi > out.txt"',
+            'cmd //c "echo hi>out.txt 2>&1"',
+            "echo x > /dev/null 2>&1",
+            "echo x 2>/dev/null >/dev/stderr",
+            "echo x > /tmp/x",
+            "cp a.txt /tmp/b.txt",
+            "cd /tmp && echo x > y",
+            "mkdir -p /etc/zz_new",
+            "echo x >> /etc/zz_new",
+            f"powershell -NoProfile -File x.ps1 -Path {ex}",
+            "powershell -ExecutionPolicy Bypass -File C:/x.ps1",
+            "powershell Get-ChildItem C:/Users",
+            "powershell -Command Get-Date",
+            "pwsh -NoProfile -File s.ps1",
+            "pwsh script.ps1",
+            f'powershell -NoProfile "Get-Content {ex}"',
+            "powershell -EncodedCommand AAAA",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertAllowed(self.bash(cmd), cmd)
+
+    def test_powershell_allowed(self):
+        ex = _fwd(self.existing)
+        cases = [
+            'cmd /c "echo hi >nul 2>&1"',
+            'cmd /c "echo a^>b > out.txt"',
+            f"'x' | Out-File -Append {ex}",
+            f"'x' | Out-File -Append:$true {ex}",
+            f"'x' | Out-File -Append: $true {ex}",
+            f"'x' | Out-File -NoClobber {ex}",
+            "Set-Content $env:TEMP\\x.txt hi",
+            "Remove-Item $env:TEMP\\zz -Recurse",
+            "Set-Content .\\out.txt hi",
+            "Get-Content /etc/hosts",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd):
+                self.assertAllowed(self.ps(cmd), cmd)
+
+    def test_write_tool_tmp_allowed(self):
+        self.assertAllowed(self.tool("Write", {"file_path": "/tmp/x.txt", "content": ""}))
 
 
 if __name__ == "__main__":

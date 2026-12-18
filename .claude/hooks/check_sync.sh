@@ -62,9 +62,16 @@ BRANCH=$(git branch --show-current)
 [ -z "$BRANCH" ] && exit 0
 
 LOCAL=$(git rev-parse HEAD 2>/dev/null) || exit 0
-REMOTE=$(git rev-parse "@{u}" 2>/dev/null)
+# --verify --quiet: 解決できないとき何も出さない（付けないと "@{u}" がそのまま出力され，
+# upstream が削除済みのブランチを「分岐」と誤表示する）
+REMOTE=$(git rev-parse --verify --quiet "@{u}" 2>/dev/null)
 if [ -z "$REMOTE" ]; then
-  emit "[sync-check] $BRANCH は upstream 未設定"
+  if [ -n "$(git config --get "branch.$BRANCH.merge" 2>/dev/null)" ]; then
+    # upstream の設定はあるのに解決できない = origin 側のブランチが削除済み（PR マージ後の prune 等）
+    emit "[sync-check] ⚠ $BRANCH の upstream は origin で削除済み — main に戻って pull 推奨"
+  else
+    emit "[sync-check] $BRANCH は upstream 未設定"
+  fi
   exit 0
 fi
 BASE=$(git merge-base HEAD "@{u}")
