@@ -176,7 +176,7 @@ CHANGED_ENTRIES=$(cd "$TEMP_DIR" && find . -type f -not -path "./.git/*" | sed '
 
 `reference.md`「変数・判定ヘルパー」のブロックを実行し，以降の処理で使う変数と関数を定義する:
 
-- 一覧: `MERGE_FILES` / `RETIRED_KEEP_FILES`（テンプレートから削除したが記録として残すファイル．削除候補に出さない）/ `SKIP_FILES` / `TEAM_LAYER_FILES`，開発モード `PROJECT_MODE`，作業ディレクトリ `WORK_DIR`
+- 一覧: `MERGE_FILES` / `SKIP_FILES` / `TEAM_LAYER_FILES`，開発モード `PROJECT_MODE`，作業ディレクトリ `WORK_DIR`
 - 判定: `is_merge_file` / `is_skip_file` / `is_team_layer_file` / `override_policy`（台帳の方針）/ `is_diverged`（前回同期版からの改変有無）
 - 差分表示・マージ: `show_template_delta` / `show_project_delta` / `three_way_merge`
 
@@ -195,7 +195,7 @@ CHANGED_ENTRIES=$(cd "$TEMP_DIR" && find . -type f -not -path "./.git/*" | sed '
 
 `$CHANGED_ENTRIES` に A/M/R* で含まれ，かつ既存ファイルが存在するマージ必須ファイルを，`reference.md`「マージ必須ファイルの個別手順」に従ってファイルごとに処理する．各手順の最後に `git diff` で結果を表示する（承認の質問はしない）．
 
-テンプレートの進捗記録の廃止（`CLAUDE.md` の「開発進捗」節・`docs/PROGRESS.md`・`.claude/rules/progress-log.md`）を取り込む同期では，あわせて `reference.md`「進捗記録の廃止に伴う移行」を行う（`docs/PROGRESS.md` は消さずに更新を止めたことを冒頭に書いて残し，`CLAUDE.md` の「開発進捗」節は消す．`progress-log.md` は 5.7 で削除する）．
+テンプレートの進捗記録の廃止（`CLAUDE.md` の「開発進捗」節・`docs/PROGRESS.md`・`.claude/rules/progress-log.md`）を取り込む同期では，あわせて `reference.md`「進捗記録の廃止に伴う移行」を行う（`docs/PROGRESS.md` は未完了の事項・教訓を移すかと削除してよいかを確認してから消し，`CLAUDE.md` の「開発進捗」節は消す．`progress-log.md` は 5.7 で削除する）．以前の移行手順で `docs/PROGRESS.md` を注記付きで残したプロジェクトでも，ファイルが残っていれば同じく確認する．
 
 ### 5.5 台帳登録ファイルの処理
 
@@ -263,6 +263,7 @@ CHANGED_ENTRIES=$(cd "$TEMP_DIR" && find . -type f -not -path "./.git/*" | sed '
 `reference.md`「削除候補の抽出」で，削除候補（D およびリネーム元）のうち**ローカルに実在するファイルだけ**を `$DELETIONS` に得る．さらに台帳の方針で振り分ける:
 
 - 台帳で `keep` のファイルは削除候補から**自動的に除外**し，「📒 `{file}` はテンプレートから削除されましたが台帳で `keep` のため残します」と通知する
+- 5.4 の「進捗記録の廃止に伴う移行」で残すを選んだ `docs/PROGRESS.md` は，同じ同期で重ねて聞かないよう削除候補から**自動的に除外**する
 - 台帳で `merge` / `ask` のファイル，および 5.5 の `RENAMED` で「テンプレート版を採用」を選んだ旧パスは削除候補に残し，一覧に「（台帳: {方針}．理由: {理由}）」を添えて確認する．削除する場合は台帳の行も削除する
 
 `$DELETIONS` が空でない場合，次を示して，削除してよいかを `AskUserQuestion` で確認する（選択肢の例: すべて削除する／一部を残す（残すファイルを「Other」で指定）／すべて残す）:

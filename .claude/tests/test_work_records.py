@@ -11,7 +11,8 @@
     5. GUIDE_02「作業記録の残し方」に振り分け表（正本）がある
     6. 記録メモの行き先: PR 本文テンプレート（push-merge.md）とコミットのみの本文書式（reference.md）
     7. マージコミットのメッセージ設定（merge_commit_title=PR_TITLE・merge_commit_message=PR_BODY）
-    8. /sync-template: docs/PROGRESS.md はマージ対象から外れ，削除候補に出さずに残す（RETIRED_KEEP_FILES）
+    8. /sync-template: docs/PROGRESS.md はマージ対象から外れ，移行で未完了事項・教訓を移すかと削除してよいかを
+       確認してから git rm で消す（記録として残す仕組み RETIRED_KEEP_FILES・旧手順の更新停止の注記は無い）
 
 本ファイルはテンプレート自身のメタテストであり，`/sync-template` の同期対象外
 （`SKIP_FILES`）として派生プロジェクトには配布しない．
@@ -63,7 +64,7 @@ RETIRED_PATTERNS = (
     re.compile(r"claude_md_updated|progress_md_updated"),  # 旧 commit-context のフラグ
 )
 # 意図的な言及（廃止理由・移行手順・残っていたら消す手順）と見なす語．行単位で判定する
-INTENTIONAL_MARKERS = ("廃止", "RETIRED_KEEP_FILES", "削除")
+INTENTIONAL_MARKERS = ("廃止", "削除")
 
 COMMIT_CONTEXT_KEYS = {"docs_updated", "note", "motivation", "decisions", "pitfalls", "next"}
 RECORD_MEMO_KEYS = {"motivation", "decisions", "pitfalls", "next"}
@@ -324,30 +325,88 @@ class TestMergeCommitMessageSetting(unittest.TestCase):
         self.assertIn("/setup", body)
 
 
-class TestSyncTemplateRetiredKeep(unittest.TestCase):
-    """8. /sync-template の docs/PROGRESS.md の扱い."""
+class TestSyncTemplateProgressMdMigration(unittest.TestCase):
+    """8. /sync-template の docs/PROGRESS.md の扱い（確認してから削除する）."""
 
     @classmethod
     def setUpClass(cls):
         cls.text = read(SYNC_REFERENCE)
+        cls.skill = read(SYNC_SKILL)
+        cls.migration = section(cls.text, "進捗記録の廃止に伴う移行")
+        cls.deletions = section(cls.text, "削除候補の抽出")
+
+    def _progress_md_item(self) -> str:
+        """移行手順の「1. **`docs/PROGRESS.md`**」の項目（次の番号付き項目の手前まで）."""
+        m = re.search(r"^1\. \*\*`docs/PROGRESS\.md`\*\*(.*?)(?=^2\. )", self.migration, re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(m, "移行手順に docs/PROGRESS.md の項目が無い")
+        return m.group(1)
+
+    def test_sections_exist(self):
+        self.assertNotEqual("", self.migration, "「進捗記録の廃止に伴う移行」節が無い")
+        self.assertNotEqual("", self.deletions, "「削除候補の抽出」節が無い")
 
     def test_progress_md_not_in_merge_files(self):
         merge = bash_array(self.text, "MERGE_FILES")
         self.assertIsNotNone(merge, "MERGE_FILES の定義が無い")
         self.assertNotIn("docs/PROGRESS.md", merge)
 
-    def test_progress_md_in_retired_keep_files(self):
-        keep = bash_array(self.text, "RETIRED_KEEP_FILES")
-        self.assertIsNotNone(keep, "RETIRED_KEEP_FILES の定義が無い")
-        self.assertEqual(["docs/PROGRESS.md"], keep)
+    def test_retired_keep_files_removed(self):
+        """削除候補から除外する仕組み（RETIRED_KEEP_FILES）は廃止した."""
+        self.assertIsNone(bash_array(self.text, "RETIRED_KEEP_FILES"), "RETIRED_KEEP_FILES の定義が残っている")
+        self.assertNotIn("RETIRED_KEEP_FILES", self.text)
+        self.assertNotIn("RETIRED_KEEP_FILES", self.skill)
 
-    def test_deletion_candidates_skip_retired_keep_files(self):
-        self.assertRegex(self.text, r'for k in "\$\{RETIRED_KEEP_FILES\[@\]\}".*continue')
+    def test_deletion_loop_has_no_keep_exclusion(self):
+        self.assertNotRegex(self.deletions, r"for k in ")
+        self.assertRegex(self.deletions, r'\[ -f "\$f" \] && echo "\$f"')  # 実在フィルタは残る
 
-    def test_progress_log_rule_is_a_deletion_candidate(self):
-        """progress-log.md は残す対象ではない（派生プロジェクトでは削除候補に出る）."""
-        keep = bash_array(self.text, "RETIRED_KEEP_FILES") or []
-        self.assertNotIn(".claude/rules/progress-log.md", keep)
+    def test_migration_asks_then_git_rm(self):
+        item = self._progress_md_item()
+        self.assertIn("AskUserQuestion", item)
+        self.assertRegex(item, r"Issue|/task-create")  # 未完了事項の移し先
+        self.assertRegex(item, r"教訓")
+        self.assertRegex(item, r"削除してよいか")
+        self.assertRegex(item, r"削除する \(Recommended\)")  # 推奨は「削除する」
+        self.assertIn("残す", item)
+        self.assertIn("git rm docs/PROGRESS.md", item)
+
+    def test_migration_triggers_when_progress_md_remains(self):
+        """以前の手順で注記付きで残したプロジェクトでも，残っていれば移行の対象になる."""
+        trigger = next((l for l in self.migration.splitlines() if "ステップ 5.4" in l), "")
+        self.assertIn("D docs/PROGRESS.md", trigger)
+        self.assertRegex(trigger, r"`docs/PROGRESS\.md` が残っている")
+        step54 = section(self.skill, "5.4")
+        self.assertRegex(step54, r"注記付きで残した.*確認")
+
+    def test_old_freeze_note_template_removed(self):
+        for t in (self.text, self.skill):
+            self.assertNotIn("本ファイルは {今日の日付} に更新を止めた", t)
+            self.assertNotRegex(t, r"消さずに.*残す")
+        self.assertNotIn("更新を止めたことを冒頭に書いて残し", self.skill)
+
+    def test_not_asked_twice_in_step_57(self):
+        """移行で残すを選んだ場合は 5.7 で重ねて聞かない旨が書かれている."""
+        self.assertRegex(self.deletions, r"docs/PROGRESS\.md")
+        self.assertRegex(self.deletions, r"重ねて聞かない")
+
+    def test_merge_commit_setting_only_on_first_sync(self):
+        m = re.search(r"^4\. \*\*マージコミットのメッセージ設定\*\*.*$", self.migration, re.MULTILINE)
+        self.assertIsNotNone(m, "移行手順にマージコミットのメッセージ設定が無い")
+        self.assertRegex(m.group(0), r"初めて取り込む同期でだけ")
+
+    def test_progress_log_rule_still_deletion_candidate(self):
+        """progress-log.md は 5.7 の削除候補に出る."""
+        m = re.search(r"^3\. \*\*`\.claude/rules/progress-log\.md`\*\*.*$", self.migration, re.MULTILINE)
+        self.assertIsNotNone(m)
+        self.assertIn("5.7", m.group(0))
+
+    def test_skill_list_matches_reference(self):
+        """SKILL.md 5.2 の一覧が reference.md の配列定義と一致する."""
+        listed = re.search(r"^- 一覧: (.*)$", self.skill, re.MULTILINE)
+        self.assertIsNotNone(listed)
+        for name in ("MERGE_FILES", "SKIP_FILES", "TEAM_LAYER_FILES"):
+            self.assertIn(f"`{name}`", listed.group(1))
+            self.assertIsNotNone(re.search(rf"^{name}=\(", self.text, re.MULTILINE))
 
 
 if __name__ == "__main__":
