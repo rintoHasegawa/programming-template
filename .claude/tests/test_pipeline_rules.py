@@ -10,6 +10,7 @@
     5. オーケストレーターが読む知識を絞る（GUIDE_02 を事前に読ませない）
     6. ワークツリー: 別の作業が進行中の作業ディレクトリでは変更しない
     7. /commit の手順書の分割: コミットだけのときは push・マージの手順を読ませない
+    8. 複数ブランチのまとめての取り込み（/commit．Issue #107）: 適用順に依存するブランチは直列，独立なら並行
 
 本ファイルはテンプレート自身のメタテストであり，`/sync-template` の同期対象外
 （`SKIP_FILES`）として派生プロジェクトには配布しない．
@@ -299,6 +300,54 @@ class TestCommitReferenceSplit(unittest.TestCase):
         step2 = section(read(COMMIT_SKILL), "ステップ 2")
         self.assertIn(".claude/skills/commit/push-merge.md", step2)
         self.assertRegex(step2, r"コミットのみの場合は読ませない")
+
+
+class TestMergingMultipleBranches(unittest.TestCase):
+    """8. 複数ブランチのまとめての取り込み（Issue #107）."""
+
+    TITLE = "複数ブランチをまとめて取り込む場合"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.skill = read(COMMIT_SKILL)
+        cls.body = section(cls.skill, cls.TITLE)
+        cls.lines = cls.body.splitlines()
+
+    def assertLineHas(self, *patterns: str):
+        """同じ行（段落・箇条書き項目）に，すべてのパターンがそろっていること."""
+        self.assertTrue(any(all(re.search(p, line) for p in patterns) for line in self.lines),
+                        f"次をすべて含む行が無い: {patterns}")
+
+    def test_section_comes_before_notes(self):
+        titles = [h.group(2) for h in map(HEADING_RE.match, self.skill.splitlines())
+                  if h and len(h.group(1)) == 2]
+        found = [i for i, t in enumerate(titles) if self.TITLE in t]
+        self.assertEqual(1, len(found), f"「{self.TITLE}」の節が 1 つだけあること: {titles}")
+        self.assertIn("注意事項", titles[found[0] + 1])
+
+    def test_order_dependent_branches_are_merged_one_by_one(self):
+        self.assertLineHas(r"マイグレーション", r"適用順", r"版の順", r"1 本ずつ")
+        self.assertIn("直列", self.body)
+
+    def test_independent_branches_run_in_parallel(self):
+        self.assertLineHas(r"並行", r"ops-runner", r"起動")
+        # 同じファイルを触るブランチどうしは並行にしない
+        self.assertRegex(self.body, r"同じファイルを触")
+
+    def test_ops_runner_is_told_to_take_in_main_without_force_push(self):
+        # push 済みのブランチを rebase すると force push が要るため，push 済みは merge で取り込む
+        self.assertLineHas(r"取り込", r"push 前[^．]*git rebase origin/main",
+                           r"push 済み[^．]*git merge origin/main")
+        self.assertNotRegex(self.body, r"--force|push -f\b")
+
+    def test_ops_runner_stops_on_conflict(self):
+        self.assertLineHas(r"コンフリクト", r"解消(せず|しない)", r"停止", r"報告")
+
+    def test_worktrees_are_cleaned_up_one_by_one_by_coordinator(self):
+        self.assertLineHas(r"片付け", r"完了報告", r"司令塔", r"1 本ずつ")
+
+    def test_no_project_specific_paths(self):
+        self.assertNotRegex(self.body, r"(?i)supabase|migrations/")
 
 
 if __name__ == "__main__":
