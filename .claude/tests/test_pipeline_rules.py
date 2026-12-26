@@ -4,7 +4,7 @@
 ここでは「後から編集されても落としてはいけない要点」だけを固定する．
 
     1. tester の並列化（/implement Phase 2）: 既定は 1 体，条件つきで 2〜3 体，最後に全体を 1 回実行する
-    2. リファクタリング（Phase 3）の既定スキップ: 明示指示・追加行数・coder の申告で決める
+    2. リファクタリング（Phase 3）の既定スキップ: 明示指示・coder の申告で決め，人間に尋ねない
     3. 軽い経路（Phase 1）: 小さく明確な変更はメインが直接実装し，以降のフェーズは省略しない
     4. 調べた結果の引き継ぎと，テスト出力の絞り込み
     5. オーケストレーターが読む知識を絞る（GUIDE_02 を事前に読ませない）
@@ -138,12 +138,17 @@ class TestRefactorDecision(unittest.TestCase):
     def test_decision_section_exists_and_defaults_to_skip(self):
         self.assertNotEqual("", self.decision, "「Phase 3 を実行するかの判定」の節が無い")
         self.assertRegex(self.decision, r"既定では実行しない")
-        for value in ("REFACTOR=yes", "REFACTOR=ask", "REFACTOR=no"):
+        for value in ("REFACTOR=yes", "REFACTOR=no"):
             self.assertIn(value, self.decision)
 
-    def test_ask_signals_are_size_and_coder_report(self):
-        self.assertRegex(self.decision, r"800 行を超える")
-        self.assertIn("リファクタリング候補", self.decision)
+    def test_coder_candidates_trigger_refactor_without_asking(self):
+        self.assertRegex(self.decision, r"「リファクタリング候補」に項目がある.*→ `REFACTOR=yes`")
+        self.assertRegex(self.decision, r"実行するかを人間に尋ねない")
+        self.assertNotIn("REFACTOR=ask", self.skill)
+
+    def test_candidates_are_handed_to_refactorer_as_scope(self):
+        self.assertRegex(section(self.skill, "Phase 3:"), r"対象: .*以下の候補のみ")
+        self.assertRegex(read(REFACTORER), r"対象が指定されている場合.*その範囲だけを扱う")
 
     def test_phase3_runs_only_when_yes(self):
         self.assertRegex(section(self.skill, "Phase 3:"), r"`REFACTOR=yes` の場合のみ実行")
@@ -157,26 +162,11 @@ class TestRefactorDecision(unittest.TestCase):
         self.assertRegex(rule, r"今回の変更で生じた")
         self.assertRegex(rule, r"「なし」")
 
-    def test_guide_and_skill_agree_on_threshold(self):
-        self.assertRegex(read(GUIDE_02), r"800 行を超える")
-
-    def test_added_line_counter_excludes_only_what_it_should(self):
-        """行数を数えるコマンドの除外パターンが，`md` で終わるだけのファイル等を巻き込まないこと."""
-        block = next((b for b in code_blocks(self.decision) if "EXCLUDE=" in b), None)
-        self.assertIsNotNone(block, "追加行数を数えるコマンドが無い")
-        m = re.search(r"^EXCLUDE='(.*)'$", block, flags=re.MULTILINE)
-        self.assertIsNotNone(m, "EXCLUDE の定義が見つからない")
-        pattern = m.group(1)
-        # awk の -v は `\.` を任意の 1 文字として扱う（エスケープが外れる）ので，`[.]` で書く
-        self.assertNotIn("\\", pattern, "除外パターンにバックスラッシュを使わない（awk -v で外れる）")
-        exclude = re.compile(pattern)
-        for excluded in ("README.md", "docs/a/b.md", "tests/test_x.py", "src/__tests__/a.ts", "a_test.go",
-                         "src/foo.test.ts", "src/foo.spec.js", "yarn.lock", "package-lock.json",
-                         "lib/model.g.dart", "lib/model.freezed.dart", "dist/app.js", "pkg/build/out.o"):
-            self.assertTrue(exclude.search(excluded), f"除外されるべき: {excluded}")
-        for counted in ("src/cmd", "src/main.py", "lib/model.dart", "src/builder.ts", "app/latest.go",
-                        "src/contest/a.py", "src/xmd", "src/lockfile.rs"):
-            self.assertFalse(exclude.search(counted), f"数えるべき: {counted}")
+    def test_guide_and_skill_agree_on_trigger(self):
+        policy = section(read(GUIDE_02), "基本方針")
+        self.assertRegex(policy, r"「リファクタリング候補」に項目を挙げた場合.*人間に尋ねずに")
+        # 廃止した行数の条件が残っていない
+        self.assertNotIn("800 行", self.skill + read(GUIDE_02))
 
 
 class TestDirectPath(unittest.TestCase):

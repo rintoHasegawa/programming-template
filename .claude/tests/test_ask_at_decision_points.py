@@ -13,7 +13,7 @@
          残り項目を挙げた）だけ止まり，それ以外は Phase 2 へ自動で進む．省いたときは理由を 1 行示す．
          迷ったら止まる側
        - 止まる場合の OK は人間が打つ（AskUserQuestion にしない）．verifier の OK を人間の OK の代わりにしない
-       - REFACTOR=ask で確認を省いた場合はリファクタを実行しない
+       - リファクタを実行するかは人間に尋ねない．確認を省いた場合も coder の候補があれば実行する
        - Phase 2 のテスト失敗時の方針，Phase 3 で緑に戻せなかったときの判断は AskUserQuestion で聞く
        - Phase 4 は止まらず要約を示す．完了時は /commit を案内するだけで，コミットするかを質問しない
     3. CLAUDE.md「手動確認が必要な作業」と GUIDE_02 は「人間の確認が要る変更のみ」に合わせる
@@ -178,13 +178,9 @@ class TestHumanCheckGate(unittest.TestCase):
         # 内部ロジックの変更でテストで検証できるものは省く側として挙がっている
         self.assertRegex(self.gate, r"内部ロジック")
 
-    def test_skip_with_refactor_ask_means_no_refactor(self):
-        self.assertRegex(self.gate, r"REFACTOR=ask.*REFACTOR=no")
-        decision = section(self.text, "Phase 3 を実行するかの判定")
-        self.assertTrue(
-            [p for p in paragraphs_with(decision, "確認を省") if "REFACTOR=no" in p],
-            "Phase 3 の判定に，確認を省いたときは REFACTOR=no とする旨が無い",
-        )
+    def test_skipping_human_check_does_not_cancel_refactor(self):
+        self.assertRegex(self.gate, r"確認を省いても `REFACTOR` の値は変えない")
+        self.assertNotIn("REFACTOR=ask", self.text)
 
     def test_phase3_still_runs_only_when_yes(self):
         self.assertIn("REFACTOR=yes", section(self.text, "Phase 3: リファクタリング"))
@@ -293,7 +289,7 @@ class TestManualCheckAndGuideAlignment(unittest.TestCase):
             self.assertTrue(row, f"パイプライン表に {name} の行が無い")
         self.assertIn("人間の確認が要る変更", rows["Phase 1b"])
         self.assertIn(ASK, rows["Phase 2"])
-        self.assertRegex(rows["Phase 3"], r"省いた場合.*実行しない")
+        self.assertRegex(rows["Phase 3"], r"尋ねられない.*自動で実行する")
         self.assertRegex(rows["Phase 4"], r"止まらない")
         self.assertRegex(rows["完了"], r"質問しない")
 
