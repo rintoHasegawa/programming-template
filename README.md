@@ -57,7 +57,7 @@ Remove-Item README.md
 ## 主なスラッシュコマンド
 
 - `/setup <project-name>` — GUIDE_01 に従いプロジェクト立ち上げを対話的に進行（solo/team を選択．環境構築は手順書を書いた後に実際に構築まで行う．成果物はファイルに書き出してからレビューを受け，コミットは人間が `/commit` で行う．ブランチは `chore/project-setup`．GitHub リポジトリの Dependabot alerts / security updates の有効化とマージコミットのメッセージ設定（PR のタイトル・本文を使う）を `gh api` で行い，`.github/dependabot.yml` も生成）
-- `/implement <タスク>` — 実装パイプライン（コーディング →（任意の検証）→ テスト →（指定時のみ）リファクタリング）
+- `/implement <タスク>` — 実装パイプライン（コーディング →（任意の検証）→ テスト →（必要時のみ）リファクタリング）
 - `/verify [観点]` — ローカル環境（およびプロファイルが許可した検証用環境）で動作とエッジケースを Claude に確認させ，人間が確認すべき範囲を絞る（検証プロファイル `.claude/verify-profile.md` を用意したプロジェクトのみ．雛形は `.claude/skills/verify/profile-template.md`．人間の動作確認は無くならない）
 - `/consult [論点]` — 重要な設計判断・価値判断を最上位モデル（advisor エージェント）に相談する（メインのモデルは切り替えない．Claude が自発的に使うのは不可逆な設計判断の直前と同じ失敗が 2 回続いたときに限り，1 タスク 2 回まで）
 - `/commit` / `/commit push` / `/commit merge` — コミット作成（`push` でプッシュと PR 作成まで，`merge` でマージ・プルまで）
